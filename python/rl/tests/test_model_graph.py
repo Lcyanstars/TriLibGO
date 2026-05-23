@@ -100,6 +100,24 @@ class GraphModelTests(unittest.TestCase):
         self.assertEqual(tuple(liberty_logits.shape), (3, LIBERTY_CLASS_COUNT, cfg.action_size - 1))
         self.assertTrue(any(parameter.grad is not None for parameter in model.parameters()))
 
+    def test_policy_value_net_uses_batch_independent_normalization(self) -> None:
+        cfg = ModelConfig(
+            board_side=3,
+            input_history=4,
+            channels=32,
+            residual_blocks=2,
+            policy_head_channels=16,
+            value_head_channels=16,
+            ownership_head_channels=16,
+            score_head_channels=16,
+            liberty_head_channels=16,
+            action_size=55,
+        )
+        model = PolicyValueNet(cfg)
+
+        self.assertFalse(any(isinstance(module, torch.nn.BatchNorm2d) for module in model.modules()))
+        self.assertTrue(any(isinstance(module, torch.nn.GroupNorm) for module in model.modules()))
+
     def test_analyze_state_exposes_auxiliary_heads(self) -> None:
         cfg = ModelConfig(
             board_side=2,

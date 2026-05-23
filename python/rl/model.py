@@ -11,6 +11,17 @@ from .topology import BoardTopology
 ModelForwardOutputs = tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
 
 
+def _norm_groups(channels: int, max_groups: int = 8) -> int:
+    groups = min(max_groups, channels)
+    while groups > 1 and channels % groups != 0:
+        groups -= 1
+    return groups
+
+
+def _make_norm(channels: int) -> nn.GroupNorm:
+    return nn.GroupNorm(_norm_groups(channels), channels)
+
+
 def build_spatial_layout(side_length: int) -> tuple[int, int, torch.Tensor, torch.Tensor]:
     topology = BoardTopology(side_length)
     min_x = min(position.x for position in topology.positions)
@@ -36,9 +47,9 @@ class ConvResidualBlock2d(nn.Module):
     def __init__(self, channels: int) -> None:
         super().__init__()
         self.conv_1 = nn.Conv2d(channels, channels, kernel_size=(5, 3), padding=(2, 1), bias=False)
-        self.norm_1 = nn.BatchNorm2d(channels)
+        self.norm_1 = _make_norm(channels)
         self.conv_2 = nn.Conv2d(channels, channels, kernel_size=(5, 3), padding=(2, 1), bias=False)
-        self.norm_2 = nn.BatchNorm2d(channels)
+        self.norm_2 = _make_norm(channels)
         self.activation = nn.ReLU(inplace=True)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -63,7 +74,7 @@ class PolicyValueNet(nn.Module):
         self.global_feature_count = int(getattr(cfg, "global_feature_count", 8))
         self.stem = nn.Sequential(
             nn.Conv2d(input_planes, cfg.channels, kernel_size=(5, 3), padding=(2, 1), bias=False),
-            nn.BatchNorm2d(cfg.channels),
+            _make_norm(cfg.channels),
             nn.ReLU(inplace=True),
         )
         self.global_encoder = nn.Sequential(
@@ -75,7 +86,7 @@ class PolicyValueNet(nn.Module):
 
         self.policy_board_head = nn.Sequential(
             nn.Conv2d(cfg.channels, cfg.policy_head_channels, kernel_size=1, bias=False),
-            nn.BatchNorm2d(cfg.policy_head_channels),
+            _make_norm(cfg.policy_head_channels),
             nn.ReLU(inplace=True),
             nn.Conv2d(cfg.policy_head_channels, 1, kernel_size=1),
         )
@@ -86,7 +97,7 @@ class PolicyValueNet(nn.Module):
         )
         self.value_head = nn.Sequential(
             nn.Conv2d(cfg.channels, cfg.value_head_channels, kernel_size=1, bias=False),
-            nn.BatchNorm2d(cfg.value_head_channels),
+            _make_norm(cfg.value_head_channels),
             nn.ReLU(inplace=True),
         )
         self.value_mlp = nn.Sequential(
@@ -97,14 +108,14 @@ class PolicyValueNet(nn.Module):
         )
         self.ownership_head = nn.Sequential(
             nn.Conv2d(cfg.channels, cfg.ownership_head_channels, kernel_size=1, bias=False),
-            nn.BatchNorm2d(cfg.ownership_head_channels),
+            _make_norm(cfg.ownership_head_channels),
             nn.ReLU(inplace=True),
             nn.Conv2d(cfg.ownership_head_channels, 1, kernel_size=1),
             nn.Tanh(),
         )
         self.score_head = nn.Sequential(
             nn.Conv2d(cfg.channels, cfg.score_head_channels, kernel_size=1, bias=False),
-            nn.BatchNorm2d(cfg.score_head_channels),
+            _make_norm(cfg.score_head_channels),
             nn.ReLU(inplace=True),
         )
         self.score_mlp = nn.Sequential(
@@ -114,7 +125,7 @@ class PolicyValueNet(nn.Module):
         )
         self.liberty_head = nn.Sequential(
             nn.Conv2d(cfg.channels, cfg.liberty_head_channels, kernel_size=1, bias=False),
-            nn.BatchNorm2d(cfg.liberty_head_channels),
+            _make_norm(cfg.liberty_head_channels),
             nn.ReLU(inplace=True),
             nn.Conv2d(cfg.liberty_head_channels, 7, kernel_size=1),
         )

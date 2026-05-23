@@ -980,6 +980,26 @@ class TrainingPipelineTests(unittest.TestCase):
         )
         self.assertEqual(kept, [10, 20, 23, 24, 25])
 
+    def test_checkpoint_pruning_can_keep_only_latest_iteration(self) -> None:
+        cfg = self._make_cfg()
+        cfg.name = "checkpoint_latest_only"
+        cfg.training.checkpoint_dir = self._tmp_root / "latest_only_checkpoints"
+        cfg.training.checkpoint_dir.mkdir(parents=True, exist_ok=True)
+        cfg.training.checkpoint_keep_recent = 1
+        cfg.training.checkpoint_keep_every = 0
+
+        for iteration in range(1, 6):
+            (cfg.training.checkpoint_dir / f"{cfg.name}_iter{iteration}.pt").write_bytes(b"x")
+
+        prune_checkpoints(cfg, 5)
+
+        kept = sorted(
+            checkpoint_iteration(path, cfg.name)
+            for path in cfg.training.checkpoint_dir.glob(f"{cfg.name}_iter*.pt")
+            if checkpoint_iteration(path, cfg.name) is not None
+        )
+        self.assertEqual(kept, [5])
+
     def test_selfplay_logs_are_sharded_trimmed_and_loaded_recently(self) -> None:
         cfg = self._make_cfg()
         cfg.name = "selfplay_shards"

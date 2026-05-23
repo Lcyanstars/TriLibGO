@@ -86,8 +86,8 @@
     "lr_warmup_steps": 512,
     "lr_decay_steps": 65536,
     "lr_min_ratio": 0.15,
-    "checkpoint_keep_recent": 3,
-    "checkpoint_keep_every": 10,
+    "checkpoint_keep_recent": 1,
+    "checkpoint_keep_every": 0,
     "checkpoint_dir": "artifacts/attempt6_global_pool_side3/checkpoints",
     "replay_dir": "artifacts/attempt6_global_pool_side3/replay",
     "best_dir": "artifacts/attempt6_global_pool_side3/best"

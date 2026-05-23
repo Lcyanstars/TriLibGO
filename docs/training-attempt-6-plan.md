@@ -72,6 +72,34 @@ Conv2d locality plus global position context.
 5. Save replays and reports for human review.
 6. Compare against attempt 5 by observable play first, then by supporting metrics such as policy entropy, pass timing, game length, first-player win rate, and score prediction error.
 
+## Run Script and Storage
+
+Use the attempt 6 launch script from the repository root:
+
+```powershell
+.\run_attempt6_global_pool_side3_rl.cmd
+```
+
+To resume from a checkpoint:
+
+```powershell
+.\run_attempt6_global_pool_side3_rl.cmd artifacts\attempt6_global_pool_side3\checkpoints\attempt6_global_pool_side3_cpu_i5_12500h_iter<N>.pt
+```
+
+WSL/Linux users can run the matching shell script:
+
+```bash
+./run_attempt6_global_pool_side3_rl.sh
+```
+
+The attempt 6 config keeps disk usage low:
+
+- `checkpoint_keep_recent=1`: keep only the latest normal iteration checkpoint.
+- `checkpoint_keep_every=0`: do not keep decimated historical checkpoints.
+- `best_dir`: still keeps the current best checkpoint and its metadata.
+- Metrics, self-play JSONL records, ONNX export, and the HTML report are kept
+  under `artifacts/attempt6_global_pool_side3/` for replay inspection.
+
 ## Rule-Based Position Evaluation Idea
 
 Early Go programs used many hand-written expert rules. The useful framing for TriLibGo is that both machine learning and hard-coded systems combine search with a value function. The value function is position evaluation: a judgment of who is ahead before the game has fully ended.

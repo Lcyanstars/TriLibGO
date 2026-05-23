@@ -10,7 +10,15 @@ from python.rl.config import ModelConfig, input_planes_for_history
 from python.rl.encoder import LIBERTY_CLASS_COUNT
 from python.rl.game import GameConfig, GameState, Stone
 from python.rl.mcts import MCTS
-from python.rl.model import ModelOutputs, PolicyValueNet, as_model_outputs, build_spatial_layout, evaluate_model
+from python.rl.model import (
+    GlobalPoolPolicyValueNet,
+    ModelOutputs,
+    PolicyValueNet,
+    as_model_outputs,
+    build_model,
+    build_spatial_layout,
+    evaluate_model,
+)
 from python.rl.replay_buffer import ReplayBuffer
 from python.rl.selfplay import TrainingSample
 from python.rl.topology import BoardTopology
@@ -107,6 +115,55 @@ class GraphModelTests(unittest.TestCase):
         self.assertEqual(tuple(ownership.shape), (3, cfg.action_size - 1))
         self.assertEqual(tuple(score.shape), (3,))
         self.assertEqual(tuple(liberty_logits.shape), (3, LIBERTY_CLASS_COUNT, cfg.action_size - 1))
+        self.assertTrue(any(parameter.grad is not None for parameter in model.parameters()))
+
+    def test_build_model_selects_architecture(self) -> None:
+        baseline_cfg = ModelConfig(board_side=2, input_history=2, action_size=25, architecture="conv2d_resnet")
+        global_cfg = ModelConfig(board_side=2, input_history=2, action_size=25, architecture="global_pool_resnet")
+
+        self.assertIsInstance(build_model(baseline_cfg), PolicyValueNet)
+        self.assertIsInstance(build_model(global_cfg), GlobalPoolPolicyValueNet)
+
+        bad_cfg = ModelConfig(board_side=2, input_history=2, action_size=25, architecture="unknown")
+        with self.assertRaisesRegex(ValueError, "unsupported model architecture"):
+            build_model(bad_cfg)
+
+    def test_global_pool_policy_value_net_forward_and_backward(self) -> None:
+        cfg = ModelConfig(
+            architecture="global_pool_resnet",
+            board_side=3,
+            input_history=4,
+            channels=32,
+            residual_blocks=2,
+            policy_head_channels=16,
+            value_head_channels=16,
+            ownership_head_channels=16,
+            score_head_channels=16,
+            liberty_head_channels=16,
+            action_size=55,
+        )
+        model = build_model(cfg)
+        batch = torch.randn(3, input_planes_for_history(cfg.input_history), cfg.action_size - 1)
+        global_features = torch.randn(3, cfg.global_feature_count)
+
+        outputs = model(batch, global_features)
+        self.assertIsInstance(outputs, ModelOutputs)
+        self.assertEqual(tuple(outputs.policy_logits.shape), (3, cfg.action_size))
+        self.assertEqual(tuple(outputs.value.shape), (3,))
+        self.assertEqual(tuple(outputs.ownership.shape), (3, cfg.action_size - 1))
+        self.assertEqual(tuple(outputs.score.shape), (3,))
+        self.assertIsNotNone(outputs.liberty_logits)
+        self.assertEqual(tuple(outputs.liberty_logits.shape), (3, LIBERTY_CLASS_COUNT, cfg.action_size - 1))
+
+        loss = (
+            outputs.policy_logits.mean()
+            + outputs.value.mean()
+            + outputs.ownership.mean()
+            + outputs.score.mean()
+            + outputs.liberty_logits.mean()
+        )
+        loss.backward()
+
         self.assertTrue(any(parameter.grad is not None for parameter in model.parameters()))
 
     def test_legacy_tuple_outputs_can_be_named(self) -> None:

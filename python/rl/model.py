@@ -127,6 +127,49 @@ class ConvResidualBlock2d(nn.Module):
         return self.activation(x + y)
 
 
+class GlobalContextBlock2d(nn.Module):
+    def __init__(self, channels: int, global_feature_count: int) -> None:
+        super().__init__()
+        context_width = 2 * channels + global_feature_count
+        self.mlp = nn.Sequential(
+            nn.Linear(context_width, channels),
+            nn.ReLU(inplace=True),
+            nn.Linear(channels, 2 * channels),
+        )
+
+    def forward(
+        self,
+        features: torch.Tensor,
+        valid_mask: torch.Tensor,
+        global_features: torch.Tensor,
+    ) -> torch.Tensor:
+        masked = features * valid_mask
+        denom = valid_mask.sum(dim=(2, 3)).clamp(min=1.0).to(dtype=features.dtype)
+        mean_context = masked.sum(dim=(2, 3)) / denom
+        max_context = masked.masked_fill(valid_mask == 0.0, -1e9).amax(dim=(2, 3))
+        context = torch.cat([mean_context, max_context, global_features.to(dtype=features.dtype, device=features.device)], dim=-1)
+        gamma, beta = self.mlp(context).chunk(2, dim=-1)
+        gamma = torch.tanh(gamma).view(features.shape[0], -1, 1, 1)
+        beta = beta.view(features.shape[0], -1, 1, 1)
+        return (features * (1.0 + gamma) + beta) * valid_mask
+
+
+class GlobalPoolResidualBlock2d(nn.Module):
+    def __init__(self, channels: int, global_feature_count: int) -> None:
+        super().__init__()
+        self.local = ConvResidualBlock2d(channels)
+        self.context = GlobalContextBlock2d(channels, global_feature_count)
+
+    def forward(
+        self,
+        features: torch.Tensor,
+        valid_mask: torch.Tensor,
+        global_features: torch.Tensor,
+    ) -> torch.Tensor:
+        features = self.local(features) * valid_mask
+        return self.context(features, valid_mask, global_features)
+
+
 class PolicyValueNet(nn.Module):
     def __init__(self, cfg: ModelConfig) -> None:
         super().__init__()
@@ -247,3 +290,31 @@ class PolicyValueNet(nn.Module):
             score=score,
             liberty_logits=liberty_logits,
         )
+
+
+class GlobalPoolPolicyValueNet(PolicyValueNet):
+    def __init__(self, cfg: ModelConfig) -> None:
+        super().__init__(cfg)
+        self.blocks = nn.ModuleList(
+            [GlobalPoolResidualBlock2d(cfg.channels, self.global_feature_count) for _ in range(cfg.residual_blocks)]
+        )
+
+    def _apply_backbone(self, x: torch.Tensor, global_features: torch.Tensor | None = None) -> torch.Tensor:
+        features = self.stem(self._to_spatial(x)) * self.valid_mask
+        if global_features is None:
+            global_features = x.new_zeros((x.shape[0], self.global_feature_count))
+        global_features = global_features.to(dtype=x.dtype, device=x.device)
+        global_embedding = self.global_encoder(global_features)
+        features = (features + global_embedding.view(x.shape[0], -1, 1, 1)) * self.valid_mask
+        for block in self.blocks:
+            features = block(features, self.valid_mask, global_features)
+        return features
+
+
+def build_model(cfg: ModelConfig) -> PolicyValueNet:
+    architecture = str(getattr(cfg, "architecture", "conv2d_resnet")).strip().lower()
+    if architecture == "conv2d_resnet":
+        return PolicyValueNet(cfg)
+    if architecture == "global_pool_resnet":
+        return GlobalPoolPolicyValueNet(cfg)
+    raise ValueError(f"unsupported model architecture: {cfg.architecture}")

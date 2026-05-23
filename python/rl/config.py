@@ -18,6 +18,7 @@ from .topology import BoardTopology
 @dataclass
 class ModelConfig:
     """Network architecture: backbone type, channel counts, and block depth."""
+    architecture: str = "conv2d_resnet"
     board_side: int = 4
     input_history: int = 2
     global_feature_count: int = 8

@@ -20,21 +20,54 @@ Training attempt 6 focuses on a cleaner baseline rather than adding capture rewa
 
 ## Model Direction
 
-The first model change is to make the Conv2d policy-value network more stable for CPU self-play and small inference batches. The current baseline has already moved from BatchNorm to GroupNorm, which makes MCTS evaluation less dependent on unstable batch running statistics.
+Attempt 6 uses `global_pool_resnet`, a KataGo-lite Conv2d residual model with
+cheap whole-position context. It is still a CNN: local shape is handled by
+Conv2d residual blocks, and global position information is injected with masked
+mean/max pooling plus the existing whole-position features.
 
-Next model work should stay focused on the core policy-value network:
+The model is selected by `model.architecture`:
+
+- `conv2d_resnet`: previous GroupNorm Conv2d baseline.
+- `global_pool_resnet`: attempt 6 model.
+
+Attempt 6 starts from `python/rl/configs/attempt6_global_pool_side3_cpu_i5_12500h.json`.
+
+The model keeps:
 
 - Keep the split input contract: board-shaped features plus whole-position features.
 - Keep policy, value, ownership, score, and liberty outputs unless a later experiment shows a clear reason to simplify.
 - Prefer small, stable architecture changes over adding new prediction tasks.
-- Treat checkpoints from the BatchNorm model as incompatible with the new model.
+- Treat checkpoints from older architectures as incompatible with the new model.
 - Keep `board_side=3` as the first proving ground before returning to larger boards.
+
+The 8 whole-position liberty features are retained:
+
+- current-player 1-liberty, 2-liberty, and 3+-liberty group counts;
+- opponent 1-liberty, 2-liberty, and 3+-liberty group counts;
+- side to play;
+- consecutive pass count.
+
+These are not capture rewards and do not change search targets. They are
+current-position features that help a small CPU model see tactical tension
+without having to infer every global count from local convolutions.
+
+The liberty auxiliary head is retained with a light loss weight
+(`liberty_loss_weight=0.05`). The intent is to teach the model to recognise
+liberty structure, not to make "capture" the training objective. If replay
+inspection shows the model can count liberties but still moves randomly, the
+problem should be investigated in policy/value/search rather than solved by
+raising this loss weight.
+
+Pure Transformer and graph-network replacements are deferred. Recent board-game
+systems suggest that attention and graph structure can be useful, but attempt 6
+prioritises the lower-risk path already known to work well for Go-like games:
+Conv2d locality plus global position context.
 
 ## Training Flow
 
-1. Create a fresh training attempt 6 config and artifact directory.
+1. Use the fresh attempt 6 config and artifact directory.
 2. Disable capture curriculum.
-3. Use the new GroupNorm model implementation.
+3. Use the new `global_pool_resnet` model implementation.
 4. Start with conservative CPU settings so training can complete enough iterations to inspect replay behavior.
 5. Save replays and reports for human review.
 6. Compare against attempt 5 by observable play first, then by supporting metrics such as policy entropy, pass timing, game length, first-player win rate, and score prediction error.

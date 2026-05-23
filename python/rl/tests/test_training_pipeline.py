@@ -19,7 +19,7 @@ from python.rl.config import (
     input_planes_for_history,
     load_experiment_config,
 )
-from python.rl.model import PolicyValueNet
+from python.rl.model import GlobalPoolPolicyValueNet, PolicyValueNet, build_model
 from python.rl.replay_buffer import ReplayBuffer
 from python.rl.selfplay import SelfPlayGameTrace, SelfPlayMoveTrace, TrainingSample, terminal_supervision_weight
 from python.rl.train import (
@@ -1046,6 +1046,44 @@ class TrainingPipelineTests(unittest.TestCase):
         self.assertTrue(metrics["best_updated"])
         self.assertEqual(best_update["event"], "best_update")
         self.assertTrue((cfg.training.best_dir / f"{cfg.name}_best.pt").exists())
+
+    def test_run_training_uses_configured_model_architecture(self) -> None:
+        cfg = self._make_cfg()
+        cfg.name = "global_pool_architecture_smoke"
+        cfg.model.architecture = "global_pool_resnet"
+        cfg.seed = 7
+        cfg.mcts.simulations = 1
+        cfg.mcts.root_exploration_fraction = 0.0
+        cfg.selfplay.games_per_iteration = 1
+        cfg.selfplay.workers = 1
+        cfg.selfplay.max_moves = 4
+        cfg.selfplay.iterations = 1
+        cfg.rules.opening_no_pass_moves = 0
+        cfg.training.batch_size = 4
+        cfg.training.epochs_per_iteration = 1
+        cfg.training.min_steps_per_iteration = 1
+        cfg.training.checkpoint_dir = self._tmp_root / "global_pool_checkpoints"
+        cfg.training.best_dir = self._tmp_root / "global_pool_best"
+        cfg.training.replay_dir = self._tmp_root / "global_pool_replay"
+        cfg.evaluation.interval = 4
+        cfg.export.onnx_path = self._tmp_root / "global_pool_export" / "model.onnx"
+        cfg.telemetry.enabled = False
+        cfg.telemetry.save_game_records = False
+        cfg.telemetry.show_progress = False
+        cfg.telemetry.selfplay_dir = self._tmp_root / "global_pool_selfplay"
+        cfg.telemetry.report_path = self._tmp_root / "global_pool_report.html"
+
+        run_training(cfg)
+
+        checkpoint = torch.load(
+            (cfg.training.checkpoint_dir / f"{cfg.name}_iter1.pt").as_posix(),
+            map_location="cpu",
+            weights_only=False,
+        )
+        model = build_model(checkpoint["config"].model)
+        model.load_state_dict(checkpoint["model"])
+
+        self.assertIsInstance(model, GlobalPoolPolicyValueNet)
 
 
 if __name__ == "__main__":

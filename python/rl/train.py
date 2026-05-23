@@ -27,7 +27,7 @@ from .config import (
 )
 from .eval import evaluate_candidate
 from .export import export_model
-from .model import PolicyValueNet
+from .model import PolicyValueNet, build_model
 from .objective import compute_training_objective, empty_training_metrics
 from .replay_buffer import ReplayBuffer
 from .selfplay import SelfPlayGameTrace, TrainingSample, curriculum_strength, generate_selfplay_batch, generate_selfplay_game
@@ -868,7 +868,7 @@ def curriculum_should_stop_for_metrics(hit_streak: int, cfg: ExperimentConfig, i
 
 
 def clone_model(source: PolicyValueNet, cfg: ExperimentConfig, device: torch.device) -> PolicyValueNet:
-    cloned = PolicyValueNet(cfg.model).to(device)
+    cloned = build_model(cfg.model).to(device)
     cloned.load_state_dict(source.state_dict())
     return cloned
 
@@ -968,9 +968,9 @@ def load_resume_state(
 ) -> tuple[PolicyValueNet, PolicyValueNet, optim.Optimizer, ReplayBuffer, int, int, int, list[SelfPlayGameTrace]]:
     checkpoint = torch.load(resume_path.as_posix(), map_location="cpu", weights_only=False)
     restore_runtime_config_state(checkpoint.get("config"), cfg)
-    candidate = PolicyValueNet(cfg.model).to(device)
+    candidate = build_model(cfg.model).to(device)
     candidate.load_state_dict(checkpoint["model"])
-    incumbent = PolicyValueNet(cfg.model).to(device)
+    incumbent = build_model(cfg.model).to(device)
     if "incumbent" in checkpoint:
         incumbent.load_state_dict(checkpoint["incumbent"])
     else:
@@ -1018,7 +1018,7 @@ def run_training(cfg: ExperimentConfig, resume: str | None = None) -> None:
             pending_komi_traces,
         ) = load_resume_state(Path(resume), cfg, device)
     else:
-        candidate = PolicyValueNet(cfg.model).to(device)
+        candidate = build_model(cfg.model).to(device)
         incumbent = clone_model(candidate, cfg, device)
         optimizer = optim.AdamW(candidate.parameters(), lr=cfg.training.learning_rate, weight_decay=cfg.training.weight_decay)
         replay = ReplayBuffer(cfg.selfplay.replay_window)

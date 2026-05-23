@@ -13,7 +13,7 @@ from .encoder import action_size, encode_state, liberty_global_features, liberty
 from .game import GameState, Move, Stone
 from .game_lifecycle import finalize_game, new_game_from_config
 from .mcts import MCTS
-from .model import PolicyValueNet
+from .model import PolicyValueNet, build_model
 
 
 @dataclass
@@ -698,7 +698,7 @@ def generate_selfplay_batch(
     torch.set_num_threads(1)
 
     cfg.model.action_size = cfg.model.action_size or action_size(new_game_from_config(cfg))
-    model = PolicyValueNet(cfg.model)
+    model = build_model(cfg.model)
     model.load_state_dict(model_state)
     model.eval()
 

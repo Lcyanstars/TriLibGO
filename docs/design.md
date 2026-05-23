@@ -32,7 +32,7 @@ mature curriculum.
 | 3 | Graph residual, same as Attempt 2 | Training strategy overhaul: metric-driven curriculum stop, endgame confidence weighting | Marginal improvement |
 | 4 | Conv2d residual | 2D convolution backbone, fixed terminal supervision weights, simpler value bonus | Current mainline |
 | 5 | Conv2d, same as Attempt 4 | `board_side=3` experiments | Failed to show clear tactical behavior |
-| 6 | Conv2d with GroupNorm | Clean model baseline on `board_side=3`, no capture reward or capture curriculum | Planned |
+| 6 | Global-pool Conv2d residual | KataGo-lite global context, clean `board_side=3` baseline, no capture reward or capture curriculum | Planned |
 
 Training attempts do not reuse checkpoints or replay buffers from previous
 attempts. The project is still searching for a working recipe, so each attempt is
@@ -58,7 +58,7 @@ This preserves topology but has downsides:
 - Message-passing depth is needed to propagate information across the board.
 - Graph convolution is harder to optimize than 2D convolution.
 
-### Attempt 4+: 2D Conv Residual Network
+### Attempts 4-5: 2D Conv Residual Network
 
 The insight: side-4 boards can be reshaped to a 2D layout despite the hexagonal
 topology. This allows standard Conv2d + residual blocks:
@@ -73,6 +73,46 @@ topology. This allows standard Conv2d + residual blocks:
 
 The trade-off: this loses exact topology information but gains parameter
 efficiency and better generalization across board positions.
+
+### Attempt 6: Global-Pool Conv2d Residual Network
+
+Attempt 6 keeps the Conv2d residual backbone, but adds global context inside the
+residual stack. This is the project's KataGo-lite direction: local convolution
+handles nearby shape and liberties, while global pooling gives each block a
+cheap summary of the whole position.
+
+The implementation is selected with:
+
+```json
+"model": {
+  "architecture": "global_pool_resnet"
+}
+```
+
+`python/rl/model.py` now supports two model architectures:
+
+- `conv2d_resnet`: the previous GroupNorm Conv2d residual baseline.
+- `global_pool_resnet`: the attempt 6 model. Each residual block applies the
+  same local Conv2d residual update, then computes masked global mean and max
+  feature summaries, concatenates them with the existing 8 whole-position
+  features, and uses a small MLP to produce channel-wise scale and bias.
+
+The global features are not a capture reward. They are rule-state inputs:
+
+- current-player 1-liberty, 2-liberty, and 3+-liberty group counts;
+- opponent 1-liberty, 2-liberty, and 3+-liberty group counts;
+- side to play;
+- consecutive pass count.
+
+The liberty auxiliary head is also retained, but with a lighter default weight
+for attempt 6. Its job is to teach the backbone to recognise liberties and
+atari-like structure. It should support policy/value learning rather than
+dominate the objective.
+
+Pure Transformer and graph-network replacements are intentionally deferred.
+Transformer-style attention may help later for long-distance structure, and
+graph networks preserve exact topology, but attempt 6 first tests the simpler
+and CPU-friendly path: Conv2d locality plus cheap global position context.
 
 ## Known Failure Modes
 

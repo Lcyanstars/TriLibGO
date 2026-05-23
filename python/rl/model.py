@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import inspect
 from math import sqrt
 
 import torch
@@ -38,6 +39,34 @@ def as_model_outputs(outputs: object) -> ModelOutputs:
             liberty_logits=outputs[4] if len(outputs) > 4 else None,
         )
     raise TypeError("model must return ModelOutputs or a legacy output tuple with at least 4 tensors")
+
+
+def evaluate_model(
+    model: nn.Module,
+    planes: torch.Tensor,
+    global_features: torch.Tensor | None = None,
+) -> ModelOutputs:
+    if global_features is not None and _accepts_global_features(model):
+        return as_model_outputs(model(planes, global_features))
+    return as_model_outputs(model(planes))
+
+
+def _accepts_global_features(model: nn.Module) -> bool:
+    try:
+        signature = inspect.signature(model.forward)
+    except (TypeError, ValueError):
+        return True
+    parameters = list(signature.parameters.values())
+    if any(parameter.kind == inspect.Parameter.VAR_POSITIONAL for parameter in parameters):
+        return True
+    if "global_features" in signature.parameters:
+        return True
+    positional_parameters = [
+        parameter
+        for parameter in parameters
+        if parameter.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    return len(positional_parameters) >= 2
 
 
 def _norm_groups(channels: int, max_groups: int = 8) -> int:

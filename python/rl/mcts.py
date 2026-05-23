@@ -10,7 +10,7 @@ import torch
 from .config import MCTSConfig
 from .encoder import action_size, encode_state, liberty_global_features
 from .game import GameState, Move, Stone
-from .model import as_model_outputs
+from .model import evaluate_model
 
 
 @dataclass
@@ -122,11 +122,7 @@ class MCTS:
         was_training = bool(getattr(self.model, "training", False))
         self.model.eval()
         with torch.no_grad():
-            try:
-                outputs = self.model(encoded, global_features)
-            except TypeError:
-                outputs = self.model(encoded)
-            model_outputs = as_model_outputs(outputs)
+            model_outputs = evaluate_model(self.model, encoded, global_features)
             logits = model_outputs.policy_logits
             value = model_outputs.value
             score = model_outputs.score

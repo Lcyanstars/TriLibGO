@@ -122,7 +122,9 @@ Key mechanisms:
   schema details.
 - **Model outputs**: Python callers use named `ModelOutputs` fields
   (`policy_logits`, `value`, `ownership`, `score`, `liberty_logits`) instead of
-  relying on tuple order. Legacy tuple outputs are still accepted for small test
+  relying on tuple order. `evaluate_model()` is the shared Python inference
+  path for training, MCTS, and analysis; it passes global features when the
+  model accepts them and still supports small legacy tuple-returning test
   models. ONNX export keeps the ordered tensor outputs expected by the C++
   analysis path.
 - **Curriculum learning**: early iterations get capture bonuses and response

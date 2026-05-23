@@ -6,7 +6,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from .model import as_model_outputs
+from .model import evaluate_model
 from .selfplay import TrainingSample
 
 
@@ -148,12 +148,7 @@ def compute_training_objective(
     device: torch.device,
 ) -> TrainingObjectiveResult:
     tensors = make_training_batch_tensors(batch, model, device)
-    try:
-        outputs = model(tensors.states, tensors.global_features)
-    except TypeError:
-        outputs = model(tensors.states)
-
-    model_outputs = as_model_outputs(outputs)
+    model_outputs = evaluate_model(model, tensors.states, tensors.global_features)
     policy_logits = model_outputs.policy_logits
     values = model_outputs.value
     ownership = model_outputs.ownership

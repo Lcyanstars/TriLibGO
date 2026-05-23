@@ -10,7 +10,7 @@ from python.rl.config import ModelConfig, input_planes_for_history
 from python.rl.encoder import LIBERTY_CLASS_COUNT
 from python.rl.game import GameConfig, GameState, Stone
 from python.rl.mcts import MCTS
-from python.rl.model import ModelOutputs, PolicyValueNet, as_model_outputs, build_spatial_layout
+from python.rl.model import ModelOutputs, PolicyValueNet, as_model_outputs, build_spatial_layout, evaluate_model
 from python.rl.replay_buffer import ReplayBuffer
 from python.rl.selfplay import TrainingSample
 from python.rl.topology import BoardTopology
@@ -119,6 +119,50 @@ class GraphModelTests(unittest.TestCase):
         self.assertIs(outputs.ownership, tensors[2])
         self.assertIs(outputs.score, tensors[3])
         self.assertIsNone(outputs.liberty_logits)
+
+    def test_evaluate_model_accepts_single_input_legacy_model(self) -> None:
+        class SingleInputModel(torch.nn.Module):
+            def forward(self, planes: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+                batch = planes.shape[0]
+                return (
+                    torch.zeros(batch, 3),
+                    torch.ones(batch),
+                    torch.zeros(batch, 2),
+                    torch.full((batch,), 2.0),
+                )
+
+        outputs = evaluate_model(SingleInputModel(), torch.zeros(4, 2, 2), torch.zeros(4, 8))
+
+        self.assertEqual(tuple(outputs.policy_logits.shape), (4, 3))
+        self.assertEqual(float(outputs.value[0]), 1.0)
+        self.assertIsNone(outputs.liberty_logits)
+
+    def test_evaluate_model_passes_global_features_to_two_input_model(self) -> None:
+        class TwoInputModel(torch.nn.Module):
+            def forward(self, planes: torch.Tensor, global_features: torch.Tensor) -> ModelOutputs:
+                batch = planes.shape[0]
+                value = global_features[:, 0]
+                return ModelOutputs(
+                    policy_logits=torch.zeros(batch, 3),
+                    value=value,
+                    ownership=torch.zeros(batch, 2),
+                    score=torch.zeros(batch),
+                )
+
+        global_features = torch.zeros(4, 8)
+        global_features[:, 0] = torch.arange(4, dtype=torch.float32)
+
+        outputs = evaluate_model(TwoInputModel(), torch.zeros(4, 2, 2), global_features)
+
+        torch.testing.assert_close(outputs.value, torch.arange(4, dtype=torch.float32))
+
+    def test_evaluate_model_does_not_hide_model_type_errors(self) -> None:
+        class BrokenTwoInputModel(torch.nn.Module):
+            def forward(self, planes: torch.Tensor, global_features: torch.Tensor) -> ModelOutputs:
+                raise TypeError("internal model bug")
+
+        with self.assertRaisesRegex(TypeError, "internal model bug"):
+            evaluate_model(BrokenTwoInputModel(), torch.zeros(4, 2, 2), torch.zeros(4, 8))
 
     def test_policy_value_net_uses_batch_independent_normalization(self) -> None:
         cfg = ModelConfig(

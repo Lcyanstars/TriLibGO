@@ -8,7 +8,7 @@ import torch
 from .config import ExperimentConfig, action_size_for_side
 from .encoder import encode_state, liberty_global_features
 from .game import GameState, Stone
-from .model import PolicyValueNet, as_model_outputs
+from .model import PolicyValueNet, evaluate_model
 
 
 @dataclass
@@ -77,11 +77,7 @@ def analyze_state(model: PolicyValueNet, state: GameState, cfg: ExperimentConfig
     with torch.no_grad():
         planes = torch.from_numpy(encode_state(state, cfg.model.input_history)).unsqueeze(0)
         global_features = torch.from_numpy(liberty_global_features(state)).unsqueeze(0)
-        try:
-            outputs = model(planes, global_features)
-        except TypeError:
-            outputs = model(planes)
-        model_outputs = as_model_outputs(outputs)
+        model_outputs = evaluate_model(model, planes, global_features)
         logits = model_outputs.policy_logits
         value = model_outputs.value
         ownership = model_outputs.ownership

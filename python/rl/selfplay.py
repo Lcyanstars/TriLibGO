@@ -10,7 +10,8 @@ import torch
 
 from .config import ExperimentConfig
 from .encoder import action_size, encode_state, liberty_global_features, liberty_target_classes
-from .game import GameConfig, GameState, Move, Stone
+from .game import GameState, Move, Stone
+from .game_lifecycle import finalize_game, new_game_from_config
 from .mcts import MCTS
 from .model import PolicyValueNet
 
@@ -521,21 +522,7 @@ def generate_selfplay_game(
     komi = choose_komi(cfg)
     shaping_scale = curriculum_strength(cfg, iteration)
     is_curriculum_sample = shaping_scale > 0.0
-    game = GameState(
-        GameConfig(
-            side_length=cfg.model.board_side,
-            komi=komi,
-            allow_suicide=cfg.rules.allow_suicide,
-            opening_no_pass_moves=cfg.rules.opening_no_pass_moves,
-            cleanup_dead_stones=cfg.rules.cleanup_dead_stones,
-            cleanup_dead_stones_mode=cfg.rules.cleanup_dead_stones_mode,
-            cleanup_candidate_max_liberties=cfg.rules.cleanup_candidate_max_liberties,
-            cleanup_local_search_depth=cfg.rules.cleanup_local_search_depth,
-            cleanup_local_search_nodes=cfg.rules.cleanup_local_search_nodes,
-            cleanup_preserve_seki=cfg.rules.cleanup_preserve_seki,
-            cleanup_mark_unresolved=cfg.rules.cleanup_mark_unresolved,
-        )
-    )
+    game = new_game_from_config(cfg, komi=komi)
     search = MCTS(
         model,
         cfg.mcts,
@@ -608,14 +595,8 @@ def generate_selfplay_game(
         move = Move.pass_turn() if action == action_size(game) - 1 else Move.place(action)
         game.apply_move(move)
 
-    forced_end_reason = "max_moves" if len(game.move_history) >= cfg.selfplay.max_moves and not game.finished else (game.end_reason or "score")
-    board_before_cleanup = game.board.copy()
-    result = game.finalize_score(forced_end_reason)
-    cleaned_dead_vertices = [
-        index
-        for index, (before, after) in enumerate(zip(board_before_cleanup, game.board))
-        if before != Stone.EMPTY and after == Stone.EMPTY
-    ]
+    finalized = finalize_game(game, cfg)
+    result = finalized.result
     final_value = result.value
     ownership = game.ownership_map()
     score_margin = game.score_margin_black_minus_white()
@@ -670,7 +651,7 @@ def generate_selfplay_game(
         cleanup_local_search_resolved_groups=game.cleanup_local_search_resolved_groups,
         cleanup_preserved_seki_groups=game.cleanup_preserved_seki_groups,
         unresolved_dead_groups=game.unresolved_dead_groups,
-        end_reason=game.end_reason or forced_end_reason,
+        end_reason=finalized.end_reason,
         avg_abs_predicted_score_error=float(avg_abs_predicted_score_error),
         sample_weight=1.0,
         abnormal_tags=[],
@@ -689,7 +670,7 @@ def generate_selfplay_game(
         negative_curriculum_bonus_moves=sum(1 for move in trace_moves if move.curriculum_value_bonus < -1e-6),
         true_eye_penalized_moves=sum(1 for move in trace_moves if move.fills_small_true_eye and move.captures_by_move == 0),
         final_board=[int(stone) for stone in game.board],
-        cleaned_dead_vertices=cleaned_dead_vertices,
+        cleaned_dead_vertices=finalized.cleaned_dead_vertices,
         moves=trace_moves,
     )
     abnormal_tags, sample_weight = classify_selfplay_game(trace, cfg)
@@ -716,7 +697,7 @@ def generate_selfplay_batch(
     torch.manual_seed(seed)
     torch.set_num_threads(1)
 
-    cfg.model.action_size = cfg.model.action_size or action_size(GameState(GameConfig(side_length=cfg.model.board_side)))
+    cfg.model.action_size = cfg.model.action_size or action_size(new_game_from_config(cfg))
     model = PolicyValueNet(cfg.model)
     model.load_state_dict(model_state)
     model.eval()

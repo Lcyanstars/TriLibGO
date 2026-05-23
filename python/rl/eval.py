@@ -7,7 +7,8 @@ from typing import Callable
 import torch
 
 from .config import ExperimentConfig
-from .game import GameConfig, GameState, Move
+from .game import Move
+from .game_lifecycle import finalize_game, new_game_from_config
 from .mcts import MCTS
 from .model import PolicyValueNet
 
@@ -51,21 +52,7 @@ def play_match(
         root_noise_enabled=False,
         exploration_scale=1.0,
     )
-    state = GameState(
-        GameConfig(
-            side_length=cfg.model.board_side,
-            komi=cfg.rules.komi,
-            allow_suicide=cfg.rules.allow_suicide,
-            opening_no_pass_moves=cfg.rules.opening_no_pass_moves,
-            cleanup_dead_stones=cfg.rules.cleanup_dead_stones,
-            cleanup_dead_stones_mode=cfg.rules.cleanup_dead_stones_mode,
-            cleanup_candidate_max_liberties=cfg.rules.cleanup_candidate_max_liberties,
-            cleanup_local_search_depth=cfg.rules.cleanup_local_search_depth,
-            cleanup_local_search_nodes=cfg.rules.cleanup_local_search_nodes,
-            cleanup_preserve_seki=cfg.rules.cleanup_preserve_seki,
-            cleanup_mark_unresolved=cfg.rules.cleanup_mark_unresolved,
-        )
-    )
+    state = new_game_from_config(cfg)
     for _ in range(cfg.selfplay.max_moves):
         if state.finished:
             break
@@ -74,8 +61,7 @@ def play_match(
         action = int(search_result.policy.argmax())
         move = Move.pass_turn() if action == state.topology.vertex_count else Move.place(action)
         state.apply_move(move)
-    forced_end_reason = "max_moves" if len(state.move_history) >= cfg.selfplay.max_moves and not state.finished else (state.end_reason or "score")
-    return state.finalize_score(forced_end_reason).value
+    return finalize_game(state, cfg).result.value
 
 
 def evaluate_candidate(

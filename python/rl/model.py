@@ -46,27 +46,35 @@ def evaluate_model(
     planes: torch.Tensor,
     global_features: torch.Tensor | None = None,
 ) -> ModelOutputs:
-    if global_features is not None and _accepts_global_features(model):
+    global_features_call = _global_features_call(model) if global_features is not None else None
+    if global_features_call == "keyword":
+        return as_model_outputs(model(planes, global_features=global_features))
+    if global_features_call == "positional":
         return as_model_outputs(model(planes, global_features))
     return as_model_outputs(model(planes))
 
 
-def _accepts_global_features(model: nn.Module) -> bool:
+def _global_features_call(model: nn.Module) -> str | None:
     try:
         signature = inspect.signature(model.forward)
     except (TypeError, ValueError):
-        return True
+        return "positional"
     parameters = list(signature.parameters.values())
     if any(parameter.kind == inspect.Parameter.VAR_POSITIONAL for parameter in parameters):
-        return True
-    if "global_features" in signature.parameters:
-        return True
+        return "positional"
+    global_features_parameter = signature.parameters.get("global_features")
+    if global_features_parameter is not None:
+        if global_features_parameter.kind == inspect.Parameter.KEYWORD_ONLY:
+            return "keyword"
+        return "positional"
     positional_parameters = [
         parameter
         for parameter in parameters
         if parameter.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
     ]
-    return len(positional_parameters) >= 2
+    if len(positional_parameters) >= 2:
+        return "positional"
+    return None
 
 
 def _norm_groups(channels: int, max_groups: int = 8) -> int:

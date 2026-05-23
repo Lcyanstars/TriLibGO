@@ -95,6 +95,7 @@ class GameState:
     unresolved_dead_groups: int = 0
     end_reason: str = ""
     last_move_captures: int = 0
+    terminal_board_before_cleanup: list[Stone] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.topology = BoardTopology(self.config.side_length)
@@ -119,6 +120,7 @@ class GameState:
         copied.unresolved_dead_groups = self.unresolved_dead_groups
         copied.end_reason = self.end_reason
         copied.last_move_captures = self.last_move_captures
+        copied.terminal_board_before_cleanup = self.terminal_board_before_cleanup.copy()
         return copied
 
     def compute_hash(self) -> int:
@@ -337,6 +339,7 @@ class GameState:
         if not self.finished:
             return self._territory_score(self.board)
         board = self.board.copy()
+        self.terminal_board_before_cleanup = board.copy()
         self.cleaned_dead_stones = 0
         self.cleanup_rule_resolved_groups = 0
         self.cleanup_local_search_resolved_groups = 0

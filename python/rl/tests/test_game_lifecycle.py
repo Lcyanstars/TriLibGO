@@ -70,6 +70,32 @@ class GameLifecycleTests(unittest.TestCase):
         self.assertEqual(finalized.result.white, 0.5)
         self.assertGreater(finalized.result.black, 4.0)
 
+    def test_finalize_game_preserves_cleaned_vertices_after_double_pass_cleanup(self) -> None:
+        cfg = ExperimentConfig()
+        cfg.model.board_side = 2
+        cfg.selfplay.max_moves = 12
+        cfg.rules.komi = 0.5
+        cfg.rules.opening_no_pass_moves = 0
+        cfg.rules.cleanup_dead_stones = True
+        cfg.rules.cleanup_dead_stones_mode = "simple"
+        game = new_game_from_config(cfg)
+        board = [Stone.EMPTY] * game.topology.vertex_count
+        board[11] = Stone.WHITE
+        for index in (1, 5, 10, 14):
+            board[index] = Stone.BLACK
+        game.board = board
+        game.board_history = [board.copy()]
+        game.hash_history = [game.compute_hash()]
+
+        game.apply_move(Move.pass_turn())
+        game.apply_move(Move.pass_turn())
+        finalized = finalize_game(game, cfg)
+
+        self.assertEqual(finalized.end_reason, "double_pass")
+        self.assertEqual(game.cleaned_dead_stones, 1)
+        self.assertEqual(finalized.cleaned_dead_vertices, [11])
+        self.assertEqual(finalized.board_before_cleanup[11], Stone.WHITE)
+
 
 if __name__ == "__main__":
     unittest.main()

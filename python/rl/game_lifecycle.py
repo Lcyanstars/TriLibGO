@@ -44,6 +44,8 @@ def finalize_game(state: GameState, cfg: ExperimentConfig) -> FinalizedGame:
     end_reason = final_end_reason(state, cfg.selfplay.max_moves)
     board_before_cleanup = state.board.copy()
     result = state.finalize_score(end_reason)
+    if state.terminal_board_before_cleanup:
+        board_before_cleanup = state.terminal_board_before_cleanup.copy()
     cleaned_dead_vertices = [
         index
         for index, (before, after) in enumerate(zip(board_before_cleanup, state.board))

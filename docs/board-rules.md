@@ -42,7 +42,7 @@ follow standard Go conventions.
   not a full life-death analysis.
 - Scoring: Chinese-style area scoring.
   - A player's score = their stones on the board + empty vertices they surround.
-  - Komi (compensation points for White) is configurable, default varies by stage.
+  - Komi (compensation points for White) is configurable and may vary by training attempt.
 
 ## Differences from Standard Go
 

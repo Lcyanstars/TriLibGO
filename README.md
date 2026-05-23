@@ -111,7 +111,8 @@ python -m python.rl.train --config python/rl/configs/tiny_cpu_baseline.json
 python -m python.rl.train --config python/rl/configs/tiny_cpu_baseline.json --resume artifacts/checkpoints/tiny_cpu_baseline_iter3.pt
 ```
 
-Stage-specific launch scripts are provided at the repo root:
+Training-attempt launch scripts are provided at the repo root. Their `stageN`
+names are historic filenames:
 `run_stage1_rl.sh` / `run_stage2_rl.sh` (and `.cmd` equivalents for Windows).
 Each accepts an optional checkpoint path for resume.
 

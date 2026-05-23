@@ -29,7 +29,7 @@ Training artifacts:
 - promoted best models attempt ONNX export to `artifacts/export`
 - metrics include evaluation wins/losses/draws, promotion status, and export status
 - telemetry can emit per-game self-play JSONL and an HTML report with loss/winrate/first-player-bias curves
-- training progress now reports per-stage terminal progress bars for self-play, SGD steps, and evaluation matches
+- training progress reports separate terminal progress bars for self-play, SGD steps, and evaluation matches
 
 CLI usage:
 
@@ -95,4 +95,4 @@ Notes:
 - `mcts.pass_prior_scale` down-weights `pass` inside search whenever board plays still exist
 - `mcts.consecutive_pass_min_value` and `mcts.consecutive_pass_min_score_margin` stop the search from ending immediately with a reply `pass` while the current player is still predicted to be behind
 - evaluation matches now disable root Dirichlet noise so promotion gates are less stochastic than self-play
-- `run_stage1_rl.cmd` is the Windows entry point for the formal first-stage CPU training run and accepts an optional checkpoint path for resume
+- `run_stage1_rl.cmd` is the Windows entry point for the first formal CPU training attempt and accepts an optional checkpoint path for resume

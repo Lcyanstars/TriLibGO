@@ -15,7 +15,6 @@ from typing import Callable, Iterable
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 from torch import optim
 
 from .config import (
@@ -29,6 +28,7 @@ from .config import (
 from .eval import evaluate_candidate
 from .export import export_model
 from .model import PolicyValueNet
+from .objective import compute_training_objective, empty_training_metrics
 from .replay_buffer import ReplayBuffer
 from .selfplay import SelfPlayGameTrace, TrainingSample, curriculum_strength, generate_selfplay_batch, generate_selfplay_game
 
@@ -53,120 +53,17 @@ def train_iteration(
     device: torch.device,
 ) -> dict[str, float]:
     if len(replay) == 0:
-        return {
-            "policy_loss": 0.0,
-            "policy_entropy": 0.0,
-            "entropy_bonus": 0.0,
-            "eye_fill_loss": 0.0,
-            "eye_fill_bad_prob": 0.0,
-            "value_loss": 0.0,
-            "ownership_loss": 0.0,
-            "score_loss": 0.0,
-            "liberty_loss": 0.0,
-            "total_loss": 0.0,
-            "effective_batch_size": 0.0,
-            "avg_batch_weight": 0.0,
-            "grad_norm": 0.0,
-            "clipped_grad_norm": 0.0,
-        }
+        return empty_training_metrics()
     batch = replay.sample(cfg.training.batch_size)
-    states = torch.tensor(np.stack([sample.state_planes for sample in batch]), dtype=torch.float32, device=device)
-    model_global_feature_count = int(getattr(model, "global_feature_count", 8))
-    global_feature_count = model_global_feature_count
-    global_features_np = []
-    for sample in batch:
-        features = getattr(sample, "global_features", None)
-        if features is None or getattr(features, "shape", (0,))[0] != global_feature_count:
-            features = np.zeros(global_feature_count, dtype=np.float32)
-        global_features_np.append(features)
-    global_features = torch.tensor(np.stack(global_features_np), dtype=torch.float32, device=device)
-    policy_targets = torch.tensor(np.stack([sample.policy_target for sample in batch]), dtype=torch.float32, device=device)
-    liberty_targets_np = []
-    for sample in batch:
-        target = getattr(sample, "liberty_target", None)
-        if target is None or getattr(target, "shape", (0,))[0] != policy_targets.shape[-1] - 1:
-            target = np.zeros(policy_targets.shape[-1] - 1, dtype=np.int64)
-        liberty_targets_np.append(target)
-    liberty_targets = torch.tensor(np.stack(liberty_targets_np), dtype=torch.long, device=device)
-    eye_fill_masks_np = []
-    for sample in batch:
-        mask = getattr(sample, "eye_fill_bad_action_mask", None)
-        if mask is None or getattr(mask, "shape", (0,))[0] != policy_targets.shape[-1]:
-            mask = np.zeros(policy_targets.shape[-1], dtype=np.float32)
-        eye_fill_masks_np.append(mask)
-    eye_fill_bad_masks = torch.tensor(np.stack(eye_fill_masks_np), dtype=torch.float32, device=device)
-    value_targets = torch.tensor([sample.value_target for sample in batch], dtype=torch.float32, device=device)
-    ownership_targets = torch.tensor(np.stack([sample.ownership_target for sample in batch]), dtype=torch.float32, device=device)
-    score_targets = torch.tensor([sample.score_target for sample in batch], dtype=torch.float32, device=device)
-    sample_weights = torch.tensor([sample.sample_weight for sample in batch], dtype=torch.float32, device=device)
-    policy_weights = torch.tensor([getattr(sample, "policy_weight", sample.sample_weight) for sample in batch], dtype=torch.float32, device=device)
-    terminal_weights = torch.tensor([getattr(sample, "terminal_weight", sample.sample_weight) for sample in batch], dtype=torch.float32, device=device)
-    batch_weight_sum = float(sample_weights.sum().item())
-    policy_weight_sum = torch.clamp(policy_weights.sum(), min=1e-6)
-    terminal_weight_sum = torch.clamp(terminal_weights.sum(), min=1e-6)
 
     model.train()
-    try:
-        outputs = model(states, global_features)
-    except TypeError:
-        outputs = model(states)
-    policy_logits, values, ownership, score = outputs[:4]
-    liberty_logits = outputs[4] if len(outputs) > 4 else None
-    log_probs = F.log_softmax(policy_logits, dim=-1)
-    probs = log_probs.exp()
-    policy_loss = ((-(policy_targets * log_probs).sum(dim=-1)) * policy_weights).sum() / policy_weight_sum
-    entropy_mask = policy_targets > 0.0
-    has_entropy_actions = entropy_mask.any(dim=-1, keepdim=True)
-    entropy_mask = torch.where(has_entropy_actions, entropy_mask, torch.ones_like(entropy_mask))
-    masked_logits = policy_logits.masked_fill(~entropy_mask, -1e9)
-    masked_log_probs = F.log_softmax(masked_logits, dim=-1)
-    masked_probs = masked_log_probs.exp() * entropy_mask
-    policy_entropy = ((-(masked_probs * masked_log_probs).sum(dim=-1)) * policy_weights).sum() / policy_weight_sum
-    entropy_bonus = max(0.0, float(getattr(cfg.training, "policy_entropy_weight", 0.0))) * policy_entropy
-    eye_fill_bad_prob_per_sample = torch.clamp((probs * eye_fill_bad_masks).sum(dim=-1), min=0.0, max=1.0 - 1e-6)
-    eye_fill_loss = ((-torch.log1p(-eye_fill_bad_prob_per_sample)) * policy_weights).sum() / policy_weight_sum
-    eye_fill_loss_weight = max(0.0, float(getattr(cfg.training, "eye_fill_loss_weight", 0.0)))
-    value_loss = (F.mse_loss(values, value_targets, reduction="none") * terminal_weights).sum() / terminal_weight_sum
-    ownership_loss = (F.mse_loss(ownership, ownership_targets, reduction="none").mean(dim=-1) * terminal_weights).sum() / terminal_weight_sum
-    score_loss_scale = max(float(getattr(cfg.training, "score_loss_scale", 1.0)), 1e-6)
-    normalized_score = score / score_loss_scale
-    normalized_score_targets = score_targets / score_loss_scale
-    score_loss = (F.smooth_l1_loss(normalized_score, normalized_score_targets, reduction="none") * terminal_weights).sum() / terminal_weight_sum
-    if liberty_logits is not None:
-        liberty_loss_per_vertex = F.cross_entropy(liberty_logits, liberty_targets, reduction="none")
-        liberty_loss = (liberty_loss_per_vertex.mean(dim=-1) * sample_weights).sum() / torch.clamp(sample_weights.sum(), min=1e-6)
-    else:
-        liberty_loss = torch.zeros((), dtype=torch.float32, device=device)
-    total_loss = (
-        cfg.training.policy_loss_weight * policy_loss
-        + cfg.training.value_loss_weight * value_loss
-        + cfg.training.ownership_loss_weight * ownership_loss
-        + cfg.training.score_loss_weight * score_loss
-        + eye_fill_loss_weight * eye_fill_loss
-        + max(0.0, float(getattr(cfg.training, "liberty_loss_weight", 0.0))) * liberty_loss
-        - entropy_bonus
-    )
+    objective = compute_training_objective(model, batch, cfg, device)
 
     optimizer.zero_grad(set_to_none=True)
-    total_loss.backward()
+    objective.total_loss.backward()
     grad_norm, clipped_grad_norm = clip_gradients(model.parameters(), cfg.training.gradient_clip_norm)
     optimizer.step()
-    return {
-        "policy_loss": float(policy_loss.item()),
-        "policy_entropy": float(policy_entropy.item()),
-        "entropy_bonus": float(entropy_bonus.item()),
-        "eye_fill_loss": float(eye_fill_loss.item()),
-        "eye_fill_bad_prob": float(eye_fill_bad_prob_per_sample.mean().item()),
-        "value_loss": float(value_loss.item()),
-        "ownership_loss": float(ownership_loss.item()),
-        "score_loss": float(score_loss.item()),
-        "liberty_loss": float(liberty_loss.item()),
-        "total_loss": float(total_loss.item()),
-        "effective_batch_size": batch_weight_sum,
-        "avg_batch_weight": batch_weight_sum / max(len(batch), 1),
-        "grad_norm": grad_norm,
-        "clipped_grad_norm": clipped_grad_norm,
-    }
+    return {**objective.metrics, "grad_norm": grad_norm, "clipped_grad_norm": clipped_grad_norm}
 
 
 def snapshot_path(directory: Path, name: str, iteration: int) -> Path:

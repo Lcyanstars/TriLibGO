@@ -76,7 +76,7 @@ conda env create --prefix .conda/trilibgo-rl --file python/environment-train.yml
 
 On Windows, replace `.conda/trilibgo-rl/bin/python` with `.conda\trilibgo-rl\python.exe`.
 
-Stage-specific training is launched via scripts at repo root:
+Training-attempt launch scripts live at repo root. Their `stageN` names are historic filenames:
 - `.cmd` for Windows, `.sh` for Linux
 - `run_stage1_rl` / `run_stage2_rl` / `run_stage2_curriculum_rl` / `run_stage3_rl` / `run_stage4_rl` / `run_stage5_side3_rl`
 - Each accepts an optional checkpoint path for resume.
@@ -114,14 +114,16 @@ Key config mechanisms (in `config.py` and JSON configs):
 - `training.endgame_confidence_weighting` down-weights noisy terminal labels while keeping policy weight full
 - `komi_adjust_*` keys control auto komi adjustment to maintain first-player win-rate balance
 
-Training stages represent progressive refinements:
-- **Stage 1**: Baseline — small MCTS, basic policy/value, smoke-test convergence
-- **Stage 2**: Graph backbone, multi-head model (policy/value/ownership/score), curriculum, komi auto-adjust
-- **Stage 3**: Training strategy overhaul — metric-driven curriculum stop, endgame confidence weighting, better teacher quality; same model architecture as Stage 2
-- **Stage 4**: 2D conv residual backbone (replaces graph), fixes to terminal supervision weights, simplified curriculum value bonus
-- **Stage 5**: `board_side=3` experiments with Stage 4 architecture
+Numbered RL runs are training attempts, not planned phases of a mature curriculum. The `stageN` names in configs, scripts, and artifact paths are historic filenames.
 
-Stage N must never reuse Stage N-1 checkpoints or replay buffers. Each stage has its own config and artifact directories.
+Training attempts represent progressive attempts to find a working RL recipe:
+- **Attempt 1**: Baseline — small MCTS, basic policy/value, smoke-test convergence
+- **Attempt 2**: Graph backbone, multi-head model (policy/value/ownership/score), curriculum, komi auto-adjust
+- **Attempt 3**: Training strategy overhaul — metric-driven curriculum stop, endgame confidence weighting, better teacher quality; same model architecture as Attempt 2
+- **Attempt 4**: 2D conv residual backbone (replaces graph), fixes to terminal supervision weights, simplified curriculum value bonus
+- **Attempt 5**: `board_side=3` experiments with Attempt 4 architecture
+
+Training attempts must not reuse checkpoints or replay buffers from previous attempts. Each attempt has its own config and artifact directories because the project is still searching for a working RL recipe.
 
 ### Cross-stack data flow
 
@@ -129,7 +131,21 @@ Self-play traces → JSONL → `artifacts/selfplay/` → Qt app replays via `rep
 
 ## Configuration management
 
-Training configs live in `python/rl/configs/`. Configs are standalone JSON files with all parameters inlined. Each stage has its own config and artifact directories. See [docs/design.md](docs/design.md) for training strategy rationale and known issues.
+Training configs live in `python/rl/configs/`. Configs are standalone JSON files with all parameters inlined. Each training attempt has its own config and artifact directories. See [docs/design.md](docs/design.md) for training strategy rationale and known issues.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and PRDs are tracked in GitHub Issues for `Lcyanstars/TriLibGO`; use `gh` for issue operations and normal `git` for code changes. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Use the default five-label triage vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, and `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+This repo uses a single-context domain-doc layout; current project docs are scattered, so skills should read available docs and allow `CONTEXT.md` / ADRs to be added incrementally. See `docs/agents/domain.md`.
 
 ## Naming conventions
 
@@ -144,5 +160,5 @@ Training configs live in `python/rl/configs/`. Configs are standalone JSON files
 - Don't commit conda environments, Qt/ONNX SDKs, or training checkpoints — these are local outputs
 - Generated artifacts belong in `artifacts/`, `build*`, or `.conda/`
 - Don't introduce Qt dependencies into `trilibgo_core` or `trilibgo_ai`
-- Stage N training must never reuse Stage N-1 checkpoints or replay buffers
+- Numbered training attempts must not reuse checkpoints or replay buffers from previous attempts
 - C++ build configuration uses CMake variables (`CMAKE_PREFIX_PATH`, `ONNXRUNTIME_ROOT`), not hardcoded paths

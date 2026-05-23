@@ -30,3 +30,17 @@ This snapshot has no `.git` metadata, so no historical commit convention is obse
 ## Security & Configuration Tips
 
 Do not commit local Conda environments, Qt installations, ONNX Runtime SDKs, or large training checkpoints. Pass local paths through CMake variables such as `CMAKE_PREFIX_PATH` and `ONNXRUNTIME_ROOT`.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and PRDs are tracked in GitHub Issues for `Lcyanstars/TriLibGO`; use `gh` for issue operations and normal `git` for code changes. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Use the default five-label triage vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, and `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+This repo uses a single-context domain-doc layout; current project docs are scattered, so skills should read available docs and allow `CONTEXT.md` / ADRs to be added incrementally. See `docs/agents/domain.md`.

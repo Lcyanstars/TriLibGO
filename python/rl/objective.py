@@ -6,6 +6,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from .model import as_model_outputs
 from .selfplay import TrainingSample
 
 
@@ -152,8 +153,12 @@ def compute_training_objective(
     except TypeError:
         outputs = model(tensors.states)
 
-    policy_logits, values, ownership, score = outputs[:4]
-    liberty_logits = outputs[4] if len(outputs) > 4 else None
+    model_outputs = as_model_outputs(outputs)
+    policy_logits = model_outputs.policy_logits
+    values = model_outputs.value
+    ownership = model_outputs.ownership
+    score = model_outputs.score
+    liberty_logits = model_outputs.liberty_logits
 
     log_probs = F.log_softmax(policy_logits, dim=-1)
     probs = log_probs.exp()

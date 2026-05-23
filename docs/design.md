@@ -120,6 +120,11 @@ Key mechanisms:
   weighted loss computation live in `python/rl/objective.py`. The training loop
   samples replay data and applies the optimizer step without owning target
   schema details.
+- **Model outputs**: Python callers use named `ModelOutputs` fields
+  (`policy_logits`, `value`, `ownership`, `score`, `liberty_logits`) instead of
+  relying on tuple order. Legacy tuple outputs are still accepted for small test
+  models. ONNX export keeps the ordered tensor outputs expected by the C++
+  analysis path.
 - **Curriculum learning**: early iterations get capture bonuses and response
   weighting to bootstrap tactical understanding. Stops when metrics such as
   capture rate and eye-fill rate meet thresholds.

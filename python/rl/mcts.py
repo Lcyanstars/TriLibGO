@@ -10,6 +10,7 @@ import torch
 from .config import MCTSConfig
 from .encoder import action_size, encode_state, liberty_global_features
 from .game import GameState, Move, Stone
+from .model import as_model_outputs
 
 
 @dataclass
@@ -125,7 +126,10 @@ class MCTS:
                 outputs = self.model(encoded, global_features)
             except TypeError:
                 outputs = self.model(encoded)
-            logits, value, _, score = outputs[:4]
+            model_outputs = as_model_outputs(outputs)
+            logits = model_outputs.policy_logits
+            value = model_outputs.value
+            score = model_outputs.score
         if was_training:
             self.model.train()
         logits_np = logits.cpu().numpy()

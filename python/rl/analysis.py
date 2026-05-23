@@ -8,7 +8,7 @@ import torch
 from .config import ExperimentConfig, action_size_for_side
 from .encoder import encode_state, liberty_global_features
 from .game import GameState, Stone
-from .model import PolicyValueNet
+from .model import PolicyValueNet, as_model_outputs
 
 
 @dataclass
@@ -81,7 +81,11 @@ def analyze_state(model: PolicyValueNet, state: GameState, cfg: ExperimentConfig
             outputs = model(planes, global_features)
         except TypeError:
             outputs = model(planes)
-        logits, value, ownership, score = outputs[:4]
+        model_outputs = as_model_outputs(outputs)
+        logits = model_outputs.policy_logits
+        value = model_outputs.value
+        ownership = model_outputs.ownership
+        score = model_outputs.score
         policy = torch.softmax(logits, dim=-1).squeeze(0).cpu().numpy()
     expected_action_size = action_size_for_side(cfg.model.board_side)
     if policy.shape[0] != expected_action_size:

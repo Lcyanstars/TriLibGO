@@ -9,10 +9,33 @@ from .config import ExperimentConfig, input_planes_for_history, vertex_count_for
 from .model import PolicyValueNet
 
 
+class OnnxPolicyValueNet(torch.nn.Module):
+    def __init__(self, model: PolicyValueNet) -> None:
+        super().__init__()
+        self.model = model
+
+    def forward(
+        self,
+        planes: torch.Tensor,
+        global_features: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        outputs = self.model(planes, global_features)
+        if outputs.liberty_logits is None:
+            raise RuntimeError("ONNX export requires liberty logits")
+        return (
+            outputs.policy_logits,
+            outputs.value,
+            outputs.ownership,
+            outputs.score,
+            outputs.liberty_logits,
+        )
+
+
 def export_model(model: PolicyValueNet, cfg: ExperimentConfig, output_path: str) -> None:
     export_net = PolicyValueNet(cfg.model)
     export_net.load_state_dict(model.state_dict())
     export_net.eval()
+    onnx_net = OnnxPolicyValueNet(export_net)
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
     dummy = torch.zeros(
@@ -34,7 +57,7 @@ def export_model(model: PolicyValueNet, cfg: ExperimentConfig, output_path: str)
             category=DeprecationWarning,
         )
         torch.onnx.export(
-            export_net,
+            onnx_net,
             (dummy, dummy_global),
             output.as_posix(),
             input_names=["planes", "global_features"],

@@ -10,7 +10,7 @@ from python.rl.config import ModelConfig, input_planes_for_history
 from python.rl.encoder import LIBERTY_CLASS_COUNT
 from python.rl.game import GameConfig, GameState, Stone
 from python.rl.mcts import MCTS
-from python.rl.model import PolicyValueNet, build_spatial_layout
+from python.rl.model import ModelOutputs, PolicyValueNet, as_model_outputs, build_spatial_layout
 from python.rl.replay_buffer import ReplayBuffer
 from python.rl.selfplay import TrainingSample
 from python.rl.topology import BoardTopology
@@ -89,7 +89,16 @@ class GraphModelTests(unittest.TestCase):
         model = PolicyValueNet(cfg)
         batch = torch.randn(3, input_planes_for_history(cfg.input_history), cfg.action_size - 1)
 
-        policy_logits, value, ownership, score, liberty_logits = model(batch)
+        outputs = model(batch)
+        self.assertIsInstance(outputs, ModelOutputs)
+        self.assertIs(as_model_outputs(outputs), outputs)
+
+        policy_logits = outputs.policy_logits
+        value = outputs.value
+        ownership = outputs.ownership
+        score = outputs.score
+        liberty_logits = outputs.liberty_logits
+        self.assertIsNotNone(liberty_logits)
         loss = policy_logits.mean() + value.mean() + ownership.mean() + score.mean() + liberty_logits.mean()
         loss.backward()
 
@@ -99,6 +108,17 @@ class GraphModelTests(unittest.TestCase):
         self.assertEqual(tuple(score.shape), (3,))
         self.assertEqual(tuple(liberty_logits.shape), (3, LIBERTY_CLASS_COUNT, cfg.action_size - 1))
         self.assertTrue(any(parameter.grad is not None for parameter in model.parameters()))
+
+    def test_legacy_tuple_outputs_can_be_named(self) -> None:
+        tensors = tuple(torch.zeros(2, 3) for _ in range(4))
+
+        outputs = as_model_outputs(tensors)
+
+        self.assertIs(outputs.policy_logits, tensors[0])
+        self.assertIs(outputs.value, tensors[1])
+        self.assertIs(outputs.ownership, tensors[2])
+        self.assertIs(outputs.score, tensors[3])
+        self.assertIsNone(outputs.liberty_logits)
 
     def test_policy_value_net_uses_batch_independent_normalization(self) -> None:
         cfg = ModelConfig(

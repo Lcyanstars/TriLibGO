@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from math import sqrt
 
 import torch
@@ -8,7 +9,35 @@ from torch import nn
 from .config import ModelConfig, input_planes_for_history
 from .topology import BoardTopology
 
-ModelForwardOutputs = tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
+@dataclass(frozen=True)
+class ModelOutputs:
+    policy_logits: torch.Tensor
+    value: torch.Tensor
+    ownership: torch.Tensor
+    score: torch.Tensor
+    liberty_logits: torch.Tensor | None = None
+
+    def as_tuple(self) -> tuple[torch.Tensor, ...]:
+        if self.liberty_logits is None:
+            return self.policy_logits, self.value, self.ownership, self.score
+        return self.policy_logits, self.value, self.ownership, self.score, self.liberty_logits
+
+
+ModelForwardOutputs = ModelOutputs
+
+
+def as_model_outputs(outputs: object) -> ModelOutputs:
+    if isinstance(outputs, ModelOutputs):
+        return outputs
+    if isinstance(outputs, (tuple, list)) and len(outputs) >= 4:
+        return ModelOutputs(
+            policy_logits=outputs[0],
+            value=outputs[1],
+            ownership=outputs[2],
+            score=outputs[3],
+            liberty_logits=outputs[4] if len(outputs) > 4 else None,
+        )
+    raise TypeError("model must return ModelOutputs or a legacy output tuple with at least 4 tensors")
 
 
 def _norm_groups(channels: int, max_groups: int = 8) -> int:
@@ -157,7 +186,7 @@ class PolicyValueNet(nn.Module):
             features = block(features) * self.valid_mask
         return features
 
-    def forward(self, x: torch.Tensor, global_features: torch.Tensor | None = None) -> ModelForwardOutputs:
+    def forward(self, x: torch.Tensor, global_features: torch.Tensor | None = None) -> ModelOutputs:
         features = self._apply_backbone(x, global_features)
 
         policy_board = self.policy_board_head(features) * self.valid_mask
@@ -174,4 +203,10 @@ class PolicyValueNet(nn.Module):
         score_features = self.score_head(features) * self.valid_mask
         score = self.score_mlp(self._masked_mean(score_features)).squeeze(-1)
         liberty_logits = self._from_spatial(self.liberty_head(features) * self.valid_mask)
-        return policy_logits, values, ownership, score, liberty_logits
+        return ModelOutputs(
+            policy_logits=policy_logits,
+            value=values,
+            ownership=ownership,
+            score=score,
+            liberty_logits=liberty_logits,
+        )

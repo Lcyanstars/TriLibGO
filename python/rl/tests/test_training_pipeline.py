@@ -457,7 +457,10 @@ class TrainingPipelineTests(unittest.TestCase):
             dtype=np.float32,
         )
         with torch.no_grad():
-            _, value_pred, ownership_pred, score_pred = base_model(torch.tensor(state_planes).unsqueeze(0))[:4]
+            outputs = base_model(torch.tensor(state_planes).unsqueeze(0))
+            value_pred = outputs.value
+            ownership_pred = outputs.ownership
+            score_pred = outputs.score
         first_value_target = float(value_pred.item())
         second_value_target = -1.0 if first_value_target > 0.0 else 1.0
         first_score_target = float(score_pred.item())

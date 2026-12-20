@@ -33,6 +33,36 @@ class TensorColabTests(unittest.TestCase):
         notebook = json.loads((root / "python/rl/TriLibGo_Tensor.ipynb").read_text(encoding="utf-8"))
         self.assertEqual(notebook, build(root), "Run python python/tools/package_tensor_colab.py")
 
+    def test_baseline_skips_probe_and_launches_fresh_training(self):
+        self.ns.update(mode="baseline", games=256, simulations=64, iterations=120, auto_komi=True,
+                       train_after_benchmark=False)
+        with patch.object(subprocess, "Popen") as popen, redirect_stdout(io.StringIO()):
+            exec(self.cells["benchmark"], self.ns)
+            popen.assert_not_called()
+            process = popen.return_value.__enter__.return_value
+            process.stdout = []
+            process.wait.return_value = 0
+
+            def launch(cmd, **kwargs):
+                folder = Path(cmd[cmd.index("--output") + 1])
+                (folder / "arena.json").write_text("[]")
+                (folder / "matches.json").write_text("{}")
+                (folder / "metrics.jsonl").write_text(json.dumps(dict(moves=200, training_seconds=1,
+                                                                      selfplay_seconds=2)))
+                return popen.return_value
+
+            popen.side_effect = launch
+            exec(self.cells["train"], self.ns)
+            popen.assert_called_once()
+            cmd = popen.call_args.args[0]
+            for key in ("--baseline", "--fp16-search", "--evaluate", "--verify-search", "--auto-komi"):
+                self.assertIn(key, cmd)
+            self.assertNotIn("--throughput", cmd)
+            self.assertNotIn("--horizon", cmd)
+            for key, val in (("--games", "256"), ("--simulations", "64"), ("--steps", "128"),
+                             ("--search-backend", "triton"), ("--iterations", "120")):
+                self.assertEqual(cmd[cmd.index(key) + 1], val)
+
     def test_probe_fallback_selection_and_archive(self):
         def launch(cmd, **kwargs):
             self.assertIn("--fp16-search", cmd)

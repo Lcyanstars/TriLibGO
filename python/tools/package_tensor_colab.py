@@ -19,20 +19,21 @@ def build(root: Path):
         cells.append(cell)
 
     add("intro", """
-# 三气围棋 · 256 / 512 / 1024 盘并行测速
+# 三气围棋 · 边长 3 自对弈训练基线
 
-选择 GPU 后点「全部运行」。默认 parallel 模式只测 256、512、1024 盘。固定相同初始权重，Triton FP16 推理，边长 3，每手 64 次模拟，每盘上限 108 手。每档独立运行 4 轮，跳过第一轮，取后三轮有效手速中位数。编译、校验和参数更新不计入吞吐。
+选择 GPU 后点「全部运行」。默认 baseline 模式跳过测速，从零训练 120 轮，每轮 256 盘，每手 64 次模拟，每盘上限 108 手。网络为 64 通道、6 个残差块，输入逐点气数。自对弈和评测用同一份 FP16 权重，参数更新用 FP32。每 5 轮保存一次模型。
 
-结束后自动下载结果。最后一轮抽取每盘开局、中段和最后有效手，分别比较有无探索噪声时与 FP32 的差异。默认不启动训练。勾选 train_after_benchmark 才会用推荐盘数从零训练。自对弈、裸策略对战和带搜索对战共用 FP16 推理权重，训练参数更新保持 FP32。compare 模式保留 FP32 对照，limit 模式探测显存上限。games 只用于这两种模式。
+训练时默认自动调整贴目，黑白胜率按已判定局统计。评测固定使用起始贴目，与随机、贪吃对手和本次训练的早期模型换色对战。主指标是带搜索模型对早期模型的同开局换色成绩，未定局不给胜分。训练结束自动下载模型、训练指标、棋谱和评测结果。parallel、compare、limit 是独立测速模式，只有测速模式使用 train_after_benchmark 开关。
 """, True)
     add("settings", '''
 #@title 1 · 参数与设备
 side = 3 #@param {type:"integer"}
-games = 512 #@param [256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536] {type:"raw"}
-mode = "parallel" #@param ["parallel", "compare", "limit"]
-iterations = 10 #@param {type:"integer"}
+games = 256 #@param [256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536] {type:"raw"}
+mode = "baseline" #@param ["baseline", "parallel", "compare", "limit"]
+iterations = 120 #@param {type:"integer"}
 simulations = 64 #@param [16, 32, 64] {type:"raw"}
 komi = 2.5 #@param {type:"number"}
+auto_komi = True #@param {type:"boolean"}
 train_after_benchmark = False #@param {type:"boolean"}
 cuda_graph = True #@param {type:"boolean"}
 
@@ -53,7 +54,7 @@ def write_source(name, content):
 ''')
     paths = ["python/__init__.py"] + ["python/rl/" + name + ".py" for name in
                                      ("__init__", "config", "topology", "model", "tensor_game",
-                                      "tensor_search", "tensor_kernels", "tensor_train")]
+                                      "tensor_search", "tensor_kernels", "tensor_match", "tensor_train")]
     for i, names in enumerate((paths[:4], paths[4:6], paths[6:])):
         source = [f"#@title 2.{i+1} · 写入源码（可展开查看）"]
         for name in names:
@@ -62,12 +63,15 @@ def write_source(name, content):
             source.append(f"write_source({name!r}, r'''{code}''')")
         add(f"source-{i}", "\n".join(source), form=True)
     add("benchmark", r'''
-#@title 3 · 对照测速与正确性检查
+#@title 3 · 设置训练任务或运行测速
 def train_steps(count):
     return max(8, round(count * 6 * side**2 / 108))
 
+def rate_text(rate):
+    return "暂无判定" if rate is None else f"{rate:.1%}"
+
 def experiment(folder, count, rounds, horizon=None, graph=True, backend="torch", half=True,
-               verify=False, throughput=False):
+               verify=False, throughput=False, baseline=False):
     cmd = [sys.executable, "-u", "-m", "python.rl.tensor_train", "--device", device,
            "--side", str(side), "--komi", str(komi), "--games", str(count),
            "--iterations", str(rounds), "--simulations", str(simulations),
@@ -77,6 +81,8 @@ def experiment(folder, count, rounds, horizon=None, graph=True, backend="torch",
         cmd.append("--verify-search")
     if throughput:
         cmd.append("--throughput")
+    if baseline:
+        cmd += ["--baseline", "--verify-search", "--auto-komi" if auto_komi else "--no-auto-komi"]
     if horizon:
         cmd += ["--horizon", str(horizon), "--steps", "8"]
     else:
@@ -90,7 +96,15 @@ def experiment(folder, count, rounds, horizon=None, graph=True, backend="torch",
             text=True, encoding="utf-8", errors="replace") as proc:
         for line in proc.stdout:
             out.write(line)
-            if not horizon or line.startswith(("graph_stage=", "validation=")):
+            if baseline and line.startswith('{"iteration":'):
+                m = json.loads(line)
+                c = m["colors"]
+                print(f"第 {m['iteration']}/{rounds} 轮，{m['positions_per_second']:.0f} 手/秒，"
+                      f"贴目 {m['komi']:g} → {m['next_komi']:g}，"
+                      f"黑胜 {rate_text(c['black_win_rate'])}，白胜 {rate_text(c['white_win_rate'])}，"
+                      f"未定 {c['unresolved']}，胜负标签覆盖 {m['value_coverage']:.1%}，"
+                      f"损失 {m['loss']:.3f}", flush=True)
+            elif not horizon or line.startswith(("graph_stage=", "validation=")):
                 print(line, end="", flush=True)
             elif throughput and line.startswith('{"iteration":'):
                 m = json.loads(line)
@@ -193,7 +207,10 @@ parallel = mode == "parallel"
 probe_plies = 12 * side**2 if parallel else 12
 failures = []
 train_backend = "torch"
-if scan_limit:
+if mode == "baseline":
+    results, use_graph, maximum, failed_at = [], cuda_graph, None, None
+    train_backend = "triton"
+elif scan_limit:
     results, use_graph, maximum, failed_at = scan(cuda_graph)
 else:
     results, use_graph = compare(cuda_graph, parallel)
@@ -203,7 +220,12 @@ fastest = max(results, key=lambda r: r["positions_per_second"], default=None)
 safe = [r for r in results if r["half"] and r["projected_mb"] <= 0.8 * r["budget_mb"]]
 best = max((r["positions_per_second"] for r in safe), default=0)
 selected_games = min((r["games"] for r in safe if r["positions_per_second"] >= 0.95 * best), default=None)
-print(f"测速耗时 {probe_seconds:.1f} 秒。")
+if mode == "baseline":
+    selected_games = games
+    probe_plies, probe_seconds = None, 0.
+    print(f"从零训练 {iterations} 轮，合计 {iterations * games} 盘，每轮 {train_steps(games)} 次更新。")
+else:
+    print(f"测速耗时 {probe_seconds:.1f} 秒。")
 if scan_limit:
     print(f"最大跑通 {maximum} 盘。", f"{failed_at} 盘显存不足。" if failed_at else "已达测试上限。")
 elif safe:
@@ -211,13 +233,13 @@ elif safe:
     print("建议训练配置", train_backend, "FP16 推理")
 if fastest:
     print(f"最快 {fastest.get('label', '')} {fastest['games']} 盘，{fastest['positions_per_second']:.1f} 手/秒。")
-if selected_games:
+if mode != "baseline" and selected_games:
     print("预留回放空间后，达到最高安全吞吐 95% 的最小并行盘数", selected_games)
-else:
+elif not selected_games:
     print("没有可推荐的 FP16 档位，跳过训练。请查看失败日志或显存余量。")
 ''')
     add("train", '''
-#@title 4 · 保存测试数据，按需从零训练
+#@title 4 · 训练、评测和保存结果
 output = Path(tempfile.mkdtemp(prefix="run_", dir=work))
 (output / "benchmark.json").write_text(json.dumps(results, indent=2))
 (output / "failures.json").write_text(json.dumps(failures, indent=2))
@@ -225,12 +247,14 @@ summary = dict(gpu=torch.cuda.get_device_name(0), torch=torch.__version__, cuda=
                side=side, komi=komi, simulations=simulations, probe_plies=probe_plies, graph=use_graph,
                scan_limit=scan_limit, train_backend=train_backend, fastest_label=fastest.get("label") if fastest else None,
                mode=mode, frozen_weights=parallel, train_fp16=True, seed=37,
+               auto_komi=mode == "baseline" and auto_komi, evaluation_komi=komi,
                ceiling=None if parallel else games, maximum=maximum, failed_at=failed_at, recommended=selected_games,
                fastest=fastest["games"] if fastest else None)
 (output / "summary.json").write_text(json.dumps(summary, indent=2))
 timing = dict(benchmark_seconds=probe_seconds)
-if train_after_benchmark and selected_games:
-    rows = experiment(output, selected_games, iterations, graph=use_graph, backend=train_backend, half=True)
+if (mode == "baseline" or train_after_benchmark) and selected_games:
+    rows = experiment(output, selected_games, iterations, graph=use_graph, backend=train_backend, half=True,
+                      baseline=mode == "baseline")
     timing.update(json.loads((output / "timing.json").read_text()),
                   selfplay_seconds=sum(r["selfplay_seconds"] for r in rows),
                   training_seconds=sum(r["training_seconds"] for r in rows))
@@ -239,7 +263,18 @@ if train_after_benchmark and selected_games:
     print("有效局面", sum(r["moves"] for r in rows))
     for r in json.loads((output / "arena.json").read_text()):
         print("搜索" if r["search"] else "裸策略", r["inference_dtype"], r["opponent"], "总盘数", r["games"],
+              "执黑胜率", rate_text(r["as_black"]["win_rate"]), "执白胜率", rate_text(r["as_white"]["win_rate"]),
               "盘面胜", r["board_wins"], "确认胜", r["decisive_wins"], "未定", r["unresolved"])
+    if mode == "baseline":
+        for label, r in json.loads((output / "matches.json").read_text()).items():
+            print("搜索" if label == "search" else "裸策略",
+                  f"第 {r['candidate_round']} 轮对第 {r['anchor_round']} 轮，"
+                  f"贴目 {r['komi']:g}，执黑胜率 {rate_text(r['as_black']['win_rate'])}，"
+                  f"执白胜率 {rate_text(r['as_white']['win_rate'])}，"
+                  f"胜 {r['wins']}，负 {r['losses']}，和 {r['draws']}，未定 {r['unresolved']}，"
+                  f"保守得分率 {r['score_floor']:.1%}，配对单侧 95% 下界 {r['paired_lower_95']:.1%}。")
+            if label == "search":
+                print("通过同预算基线对战。" if r["passed"] else "本次未能确认优于早期模型。")
 (output / "timing.json").write_text(json.dumps(timing, indent=2))
 ''')
     add("download", '''

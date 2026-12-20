@@ -86,8 +86,8 @@ These APIs are intentionally independent of Qt so future local self-play, MCTS, 
 The [scoring audit](docs/scoring-audit.md) compares 320 recorded final boards.
 The [tensor experiment](docs/tensor-training.md) runs batched rules, search,
 self-play, replay and learning on one device.
-Open the [standalone Colab notebook](python/rl/TriLibGo_Tensor.ipynb) to benchmark
-256, 512 and 1024 concurrent games on one GPU.
+Open the [standalone Colab notebook](python/rl/TriLibGo_Tensor.ipynb) to train the
+side-3 baseline from scratch or compare GPU throughput at different batch sizes.
 
 See [the side-3 experiments](docs/honeycomb-training.md) for CPU and CUDA runs,
 Colab setup, the PUCT and Gumbel comparison, and whole-game evaluation.

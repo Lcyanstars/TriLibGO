@@ -16,6 +16,20 @@ class Decision(NamedTuple):
     next_state: Tensor
 
 
+def completed_advantage(logp, estimate, values, visits):
+    """Complete missing Qs and scale once per root, including eliminated moves."""
+    visited = visits > 0
+    weight = logp.exp() * visited
+    mean = (weight * values).sum(1) / weight.sum(1).clamp_min(1e-20)
+    count = visits.sum(1)
+    mixed = (estimate + count * mean) / (count + 1)
+    advantage = (values - mixed[:, None]).masked_fill(~visited, 0.)
+    # A floor avoids magnifying tiny value differences on an untrained net.
+    spread = (advantage.amax(1) - advantage.amin(1)).clamp_min(1.)
+    scale = (50 + visits.amax(1)) * 0.1 / spread
+    return advantage * scale[:, None]
+
+
 class TensorSearch:
     """Eight root candidates and 8+4+2+2 simulations at the default budget.
 
@@ -24,7 +38,8 @@ class TensorSearch:
     """
 
     def __init__(self, game: TensorGame, model: nn.Module, simulations: int = 16,
-                 q_scale: float = 3.0, c_puct: float = 1.5, backend: str = "torch"):
+                 q_scale: float = 3.0, c_puct: float = 1.5, backend: str = "torch",
+                 rescale_q: bool = False):
         if simulations < 16 or simulations % 16:
             raise ValueError("simulations must be a positive multiple of 16")
         if backend not in ("reference", "torch", "triton"):
@@ -44,6 +59,7 @@ class TensorSearch:
         self.repeats = simulations // 16
         self.q_scale = q_scale
         self.c_puct = c_puct
+        self.rescale_q = rescale_q
 
     def masked_policy_value(self, f: Features) -> tuple[Tensor, Tensor]:
         """Shared inference and legal mask for raw play and tree search."""
@@ -72,7 +88,7 @@ class TensorSearch:
             scores[terminal] = self.game.ownership(state[terminal]).sum(-1)
         else:
             scores = self.game.ownership(state).sum(-1)
-        outcome = (scores - self.game.komi).sign()
+        outcome = (scores - self.game.device_komi).sign()
         value = torch.where(terminal, outcome * state[:, -4], value)
         return prior.exp(), value, f.liberties
 
@@ -154,7 +170,11 @@ class TensorSearch:
             branch_q = (-totals[:, 0] / visits[:, 0]).view(batch, width)
             all_q.scatter_(1, candidates, branch_q)
             all_visits.scatter_(1, candidates, visits[:, 0].view(batch, width) * valid)
-            rank = ranking.gather(1, candidates) + self.q_scale * branch_q
+            if self.rescale_q:
+                improvement = completed_advantage(logp, estimate, all_q, all_visits)
+                rank = (ranking + improvement).gather(1, candidates)
+            else:
+                rank = ranking.gather(1, candidates) + self.q_scale * branch_q
             winners = rank.topk(width // 2, dim=1).indices
             candidates = candidates.gather(1, winners)
             if width > 2:
@@ -162,11 +182,13 @@ class TensorSearch:
                 states, libs, probs, links, visits, totals, ancestry = (
                     t.index_select(0, keep) for t in (states, libs, probs, links, visits, totals, ancestry)
                 )
-        weight = logp.exp() * (all_visits > 0)
-        q_mean = (weight * all_q).sum(1) / weight.sum(1).clamp_min(1e-20)
-        count = all_visits.sum(1)
-        mixed = (estimate + count * q_mean) / (count + 1)
-        q = torch.where(all_visits > 0, all_q, mixed[:, None])
-        target = (logp + self.q_scale * q).softmax(1) * f.legal
+        if not self.rescale_q:
+            weight = logp.exp() * (all_visits > 0)
+            q_mean = (weight * all_q).sum(1) / weight.sum(1).clamp_min(1e-20)
+            count = all_visits.sum(1)
+            mixed = (estimate + count * q_mean) / (count + 1)
+            q = torch.where(all_visits > 0, all_q, mixed[:, None])
+            improvement = self.q_scale * q
+        target = (logp + improvement).softmax(1) * f.legal
         action = candidates[:, 0].masked_fill(state[:, -3] >= 2, game.n)
         return Decision(action, target, game.step(state, action, f.liberties))

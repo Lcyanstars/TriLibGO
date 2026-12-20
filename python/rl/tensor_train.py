@@ -6,6 +6,7 @@ import argparse
 from collections import deque
 from copy import deepcopy
 import json
+import math
 from pathlib import Path
 import time
 from typing import NamedTuple
@@ -15,8 +16,9 @@ from torch import Tensor
 import torch.nn.functional as F
 
 from .config import ModelConfig, action_size_for_side
-from .model import build_model
+from .model import HoneycombNet
 from .tensor_game import TensorGame
+from .tensor_match import by_seat, checkpoint_match, color_results
 from .tensor_search import TensorSearch
 
 
@@ -27,6 +29,7 @@ class Chunk(NamedTuple):
     terminal: Tensor
     certified: Tensor
     actions: Tensor
+    komi: Tensor
 
 
 def decision_fn(search, batch, capture):
@@ -77,16 +80,14 @@ def collect(game, decide, batch, horizon):
         targets[t].copy_(d.target)
         state = d.next_state
     own = game.ownership(state)
-    secure = game.secure_points(state)
-    certified = ((secure == 1).sum(1) * 2 > game.n + game.komi) | (
-        (secure == -1).sum(1) * 2 > game.n - game.komi)
-    return Chunk(states, targets, own, state[:, -3] >= 2, certified, actions)
+    return Chunk(states, targets, own, state[:, -3] >= 2, game.certified(state), actions,
+                 game.device_komi.clone())
 
 
 def loss(model, game, chunk, indices):
     s = chunk.state.flatten(0, 1)[indices]
     rows = indices % chunk.state.size(1)
-    f = game.features(s)
+    f = game.features(s, chunk.komi)
     output = model(f.planes, f.globals)
     logits = output.policy_logits.masked_fill(~f.legal, -1e9)
     pi = chunk.target.flatten(0, 1)[indices]
@@ -94,11 +95,12 @@ def loss(model, game, chunk, indices):
     terminal = chunk.terminal[rows].float()
     known = (chunk.terminal[rows] | chunk.certified[rows]).float()
     owner = chunk.ownership[rows]
-    margin = (owner.sum(1) - game.komi) * s[:, -4]
+    margin = (owner.sum(1) - chunk.komi) * s[:, -4]
     value = (output.value - margin.sign()).square()
     ownership = (output.ownership - owner * s[:, -4, None]).square().mean(1)
     score = F.smooth_l1_loss(output.score / 12, margin / 12, reduction="none")
-    liberty = F.cross_entropy(output.liberty_logits, f.classes, reduction="none").mean(1)
+    liberty = 0. if output.liberty_logits is None else F.cross_entropy(
+        output.liberty_logits, f.classes, reduction="none").mean(1)
     # Divide by the full batch. A batch with few reliable results should
     # contribute less terminal supervision, not amplify the surviving labels.
     return (policy + known * value + terminal * (0.5 * ownership + 0.25 * score) + 0.3 * liberty).mean()
@@ -155,10 +157,10 @@ def arena(engine, decide, batch, horizon, search):
         state = game.step(state, action, f.liberties)
     margin = (game.ownership(state).sum(1) - game.komi) * player
     finished = state[:, -3] >= 2
-    safe = game.secure_points(state)
-    known = finished | ((safe == 1).sum(1)*2 > game.n + game.komi) | (
-        (safe == -1).sum(1)*2 > game.n - game.komi)
-    return [dict(opponent=name, search=search, inference_dtype=dtype,
+    known = finished | game.certified(state)
+    return [dict(opponent=name, search=search, inference_dtype=dtype, komi=game.komi,
+                 **by_seat(margin[mask], known[mask], player[mask]),
+                 colors=color_results((margin * player)[mask], known[mask]),
                  games=batch//2, board_wins=int(((margin > 0) & mask).sum()),
                  decisive_wins=int(((margin > 0) & known & mask).sum()),
                  unresolved=int((~known & mask).sum()), double_pass=int((finished & mask).sum()))
@@ -207,7 +209,7 @@ def verify_decisions(reference, decide, state, noise, half):
 def verify_search(search, model, decide, batch, simulations, half):
     """Check the actual replay against eager FP32 on live, passing and finished rows."""
     game = search.game
-    reference = TensorSearch(game, model, simulations, backend="reference")
+    reference = TensorSearch(game, model, simulations, backend="reference", rescale_q=search.rescale_q)
     rng = torch.Generator(device=game.device).manual_seed(1907)
     group = torch.arange(batch, device=game.device) % 4
     state = game.new(batch)
@@ -227,6 +229,24 @@ def verify_search(search, model, decide, batch, simulations, half):
     return verify_decisions(reference, decide, state, noise, half)
 
 
+def adjust_komi(komi, records, vertices):
+    """Only change komi on a clear imbalance in a sufficiently resolved window."""
+    count = sum(r["known"] for r in records)
+    if count < max(128, sum(r["games"] for r in records) / 2):
+        return komi
+    black_score = sum(r["black_wins"] + .5 * r["draws"] for r in records) / count
+    step = 1 if black_score > .55 else -1 if black_score < .45 else 0
+    return komi + step if abs(komi + step) < vertices else komi
+
+
+def baseline_lr(iteration, iterations):
+    warmup = min(5, max(1, iterations // 10))
+    if iteration <= warmup:
+        return 6e-4 * iteration / warmup
+    progress = (iteration - warmup) / (iterations - warmup)
+    return 6e-5 + 2.7e-4 * (1 + math.cos(math.pi * progress))
+
+
 def run(args):
     device = torch.device(args.device)
     if device.type == "cuda" and not torch.cuda.is_available():
@@ -234,24 +254,31 @@ def run(args):
     if min(args.games, args.steps, args.batch_size, args.window, args.iterations) < 1:
         raise ValueError("Training counts must be positive")
     torch.manual_seed(args.seed)
-    game = TensorGame(args.side, device, args.komi)
+    game = TensorGame(args.side, device, args.komi, liberty_planes=args.baseline)
     horizon = args.horizon or 2 * game.n
     if horizon < 2:
         raise ValueError("Expected at least two plies")
-    cfg = ModelConfig(architecture="honeycomb", board_side=args.side, channels=64, residual_blocks=4,
+    if args.baseline and (args.iterations < 2 or args.games % 4 or horizon <= 4 or args.throughput):
+        raise ValueError("Baseline requires training, >=2 rounds, games divisible by four and >=5 plies")
+    if args.auto_komi and not args.baseline:
+        raise ValueError("Auto komi requires the komi-conditioned baseline")
+    cfg = ModelConfig(architecture="honeycomb", board_side=args.side, channels=64, residual_blocks=args.blocks,
+                      global_feature_count=9 if args.baseline else 8,
                       action_size=action_size_for_side(args.side))
-    model = build_model(cfg).to(device).eval()
+    model = HoneycombNet(cfg, liberty_planes=args.baseline).to(device).eval()
     optimizer = None if args.throughput else torch.optim.AdamW(model.parameters(), lr=3e-4, weight_decay=1e-4)
     if args.fp16_search is None:
         args.fp16_search = device.type == "cuda" and args.search_backend != "reference"
     if args.fp16_search and args.search_backend == "reference":
         raise ValueError("The reference backend is the FP32 control")
     inference = deepcopy(model).half().requires_grad_(False) if args.fp16_search else model
-    search = TensorSearch(game, inference, args.simulations, backend=args.search_backend)
+    search = TensorSearch(game, inference, args.simulations, backend=args.search_backend, rescale_q=args.baseline)
+    anchor_round = min(10, max(1, args.iterations // 2))
     directory = args.output
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / "settings.json").open("x", encoding="utf-8") as file:
-        json.dump(vars(args), file, default=str, indent=2)
+        json.dump(dict(vars(args), model=vars(cfg), liberty_planes=game.liberty_planes,
+                       anchor_round=anchor_round if args.baseline else None), file, default=str, indent=2)
     replay = deque(maxlen=args.window)
     if device.type == "cuda":
         free, total = torch.cuda.mem_get_info(device)
@@ -270,6 +297,7 @@ def run(args):
         if device.type == "cuda":
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
+    komi_window = []
     for iteration in range(1, args.iterations + 1):
         model.eval()
         start = time.perf_counter()
@@ -280,6 +308,8 @@ def run(args):
         if optimizer is not None:
             replay.append(chunk)
             model.train()
+            if args.baseline:
+                optimizer.param_groups[0]["lr"] = baseline_lr(iteration, args.iterations)
             start = time.perf_counter()
             loss_value = learn(game, model, optimizer, replay, args.steps, args.batch_size)
             if args.fp16_search:
@@ -289,7 +319,17 @@ def run(args):
             train_seconds = time.perf_counter() - start
             objective = float(loss_value)
         moves = int((chunk.state[:, :, -3] < 2).sum())
+        colors = color_results(chunk.ownership.sum(1) - chunk.komi, chunk.terminal | chunk.certified)
+        next_komi = game.komi
+        if args.auto_komi and iteration > 10:
+            komi_window.append(colors)
+            if iteration % 5 == 0 and iteration < args.iterations:
+                next_komi = adjust_komi(game.komi, komi_window, game.n)
+                komi_window.clear()
+        if objective is not None and not math.isfinite(objective):
+            raise FloatingPointError(f"Nonfinite loss in round {iteration}")
         metrics = dict(iteration=iteration, moves=moves, positions_per_second=moves/seconds,
+                       komi=game.komi, next_komi=next_komi, colors=colors,
                        selfplay_seconds=seconds, training_seconds=train_seconds, loss=objective,
                        scheduled_positions_per_second=horizon*args.games/seconds,
                        active_fraction=moves/(horizon*args.games),
@@ -297,6 +337,11 @@ def run(args):
                        certified_caps=int((~chunk.terminal & chunk.certified).sum()),
                        unresolved_caps=int((~chunk.terminal & ~chunk.certified).sum()),
                        peak_allocated_mb=0)
+        if args.baseline:
+            available = (chunk.state[:, :, -3] < 2) & (chunk.terminal | chunk.certified)
+            entropy = -(chunk.target * chunk.target.clamp_min(1e-20).log()).sum()
+            metrics.update(lr=optimizer.param_groups[0]["lr"], value_coverage=float(available.sum()) / moves,
+                           target_entropy=float(entropy) / moves)
         if device.type == "cuda":
             # Size a full replay window plus the incoming chunk, even in a short probe.
             chunk_bytes = sum(t.numel() * t.element_size() for t in chunk)
@@ -308,12 +353,14 @@ def run(args):
         print(json.dumps(metrics), flush=True)
         with (directory / "metrics.jsonl").open("a", encoding="utf-8") as file:
             file.write(json.dumps(metrics) + "\n")
+        if next_komi != game.komi:
+            game.set_komi(next_komi)
         if not args.throughput:
             torch.save(chunk.actions.T.cpu(), directory / f"actions_{iteration}.pt")
-            if iteration == args.iterations or iteration % 5 == 0:
+            if iteration == args.iterations or iteration % 5 == 0 or (args.baseline and iteration == anchor_round):
                 torch.save(model.state_dict(), directory / f"model_{iteration}.pt")
     if args.throughput and args.verify_search:
-        reference = TensorSearch(game, model, args.simulations, backend="reference")
+        reference = TensorSearch(game, model, args.simulations, backend="reference", rescale_q=search.rescale_q)
         phases = {}
         for phase, state in live_positions(chunk.state).items():
             noise = torch.empty(args.games, game.n + 1, device=device)
@@ -324,19 +371,39 @@ def run(args):
         verification["phases"] = phases
         (directory / "validation.json").write_text(json.dumps(verification), encoding="utf-8")
     if args.evaluate:
+        game.set_komi(args.komi)
         model.eval()
         results = []
         for search_enabled in (False, True):
             results.extend(arena(search, decide, args.games, horizon, search_enabled))
         print(json.dumps(results), flush=True)
         (directory / "arena.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+        if args.baseline:
+            opponent = deepcopy(inference).eval()
+            opponent.load_state_dict(torch.load(directory / f"model_{anchor_round}.pt",
+                                                map_location=device, weights_only=True))
+            anchor = TensorSearch(game, opponent, args.simulations, backend=args.search_backend, rescale_q=True)
+            anchor_decide = decision_fn(anchor, args.games, device.type == "cuda" and not args.eager)
+            matches = {}
+            for label in ("raw", "search"):
+                report, actions = checkpoint_match(search, anchor, decide, anchor_decide, args.games,
+                                                   horizon, label == "search")
+                report.update(anchor_round=anchor_round, candidate_round=args.iterations,
+                              simulations=args.simulations if label == "search" else 0)
+                matches[label] = report
+                torch.save(actions, directory / f"match_{label}.pt")
+                print(f"{label} vs round {anchor_round}: {report}", flush=True)
+            (directory / "matches.json").write_text(json.dumps(matches, indent=2), encoding="utf-8")
 
 
-def arguments():
+def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", default="cuda", choices=("cpu", "cuda"))
+    parser.add_argument("--baseline", action="store_true", help="Train and evaluate the side-3 self-play baseline.")
+    parser.add_argument("--blocks", type=int, default=4)
     parser.add_argument("--side", type=int, default=3)
     parser.add_argument("--komi", type=float, default=2.5)
+    parser.add_argument("--auto-komi", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--horizon", type=int)
     parser.add_argument("--games", type=int, default=256)
     parser.add_argument("--simulations", type=int, default=16)
@@ -353,7 +420,9 @@ def arguments():
                         help="FP16 self-play and evaluation, default on CUDA except the FP32 reference.")
     parser.add_argument("--verify-search", action="store_true", help="Compare with eager FP32 before timing.")
     parser.add_argument("--throughput", action="store_true", help="Freeze weights and time only self-play.")
-    return parser.parse_args()
+    if parser.parse_known_args(argv)[0].baseline:
+        parser.set_defaults(blocks=6, simulations=64, iterations=120, window=16, evaluate=True, auto_komi=True)
+    return parser.parse_args(argv)
 
 
 if __name__ == "__main__":

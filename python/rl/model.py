@@ -329,7 +329,7 @@ class HoneycombBlock(nn.Module):
 class HoneycombNet(nn.Module):
     """Graph policy-value network with the same input and export contract as the CNN."""
 
-    def __init__(self, cfg: ModelConfig) -> None:
+    def __init__(self, cfg: ModelConfig, *, liberty_planes: bool = False) -> None:
         super().__init__()
         self.board_side = cfg.board_side
         self.global_feature_count = cfg.global_feature_count
@@ -340,13 +340,14 @@ class HoneycombNet(nn.Module):
             adjacency[vertex, neighbors] = 1
         self.register_buffer("adjacency", adjacency)
         width = cfg.channels
-        self.stem = nn.Linear(input_planes_for_history(cfg.input_history), width)
+        extra = 6 if liberty_planes else 0
+        self.stem = nn.Linear(input_planes_for_history(cfg.input_history) + extra, width)
         self.global_encoder = nn.Linear(self.global_feature_count, width, bias=False)
         self.blocks = nn.ModuleList(HoneycombBlock(width) for _ in range(cfg.residual_blocks))
         self.norm = nn.LayerNorm(width)
         self.policy = nn.Linear(width, 1)
         self.ownership = nn.Linear(width, 1)
-        self.liberties = nn.Linear(width, 7)
+        self.liberties = None if liberty_planes else nn.Linear(width, 7)
         self.pooled = nn.Sequential(nn.Linear(width, width), nn.SiLU(), nn.Linear(width, 3))
 
     def _encode(self, x: torch.Tensor, global_features: torch.Tensor | None) -> torch.Tensor:
@@ -372,7 +373,7 @@ class HoneycombNet(nn.Module):
             value=value.tanh(),
             ownership=self.ownership(features).squeeze(-1).tanh(),
             score=score,
-            liberty_logits=self.liberties(features).transpose(1, 2),
+            liberty_logits=None if self.liberties is None else self.liberties(features).transpose(1, 2),
         )
 
 

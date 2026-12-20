@@ -24,19 +24,27 @@ class TensorGame:
     A chain's ID is one plus the index of one of its stones.
     """
 
-    def __init__(self, side: int, device: torch.device, komi: float = 2.5, opening: int = 8):
+    def __init__(self, side: int, device: torch.device, komi: float = 2.5, opening: int = 8,
+                 *, liberty_planes: bool = False):
         if side < 2:
             raise ValueError("Expected side >= 2")
         topology = BoardTopology(side)
         self.n = topology.vertex_count
         self.device = device
         self.komi = komi
+        # CUDA graphs capture this address. Update the scalar in place between rounds.
+        self.device_komi = torch.tensor(komi, dtype=torch.float32, device=device)
         self.opening = opening
+        self.liberty_planes = liberty_planes
         self.vertices = torch.arange(self.n, device=device)
         adj = torch.tensor([ns + [-1] * (3 - len(ns)) for ns in topology.adjacency], device=device)
         self.edge = adj >= 0
         self.adj = adj.clamp_min(0)
         self.classes = torch.arange(1, 7, device=device)
+
+    def set_komi(self, komi: float):
+        self.komi = komi
+        self.device_komi.fill_(komi)
 
     def new(self, batch: int) -> Tensor:
         state = torch.zeros(batch, 2 * self.n + 4, dtype=torch.long, device=self.device)
@@ -54,7 +62,7 @@ class TensorGame:
         counts.scatter_add_(1, adjacent.flatten(1), torch.ones_like(adjacent.flatten(1)))
         return counts.gather(1, ids) * (ids != 0)
 
-    def features(self, state: Tensor) -> Features:
+    def features(self, state: Tensor, komi: Tensor | None = None) -> Features:
         board = state[:, :self.n]
         prev = state[:, self.n:2*self.n]
         turn, passes, ply, last = state[:, -4:].split(1, 1)
@@ -78,6 +86,10 @@ class TensorGame:
         extras = torch.cat(((turn > 0).float(), passes.float() / 2), 1)
         planes = torch.stack((relative > 0, relative < 0, legal[:, :-1],
                               self.vertices == last, prev == turn, prev == -turn), 1)
+        if self.liberty_planes:
+            planes = torch.cat((planes, classes[:, None, :] == self.classes[:, None]), dim=1)
+            compensation = self.device_komi if komi is None else komi
+            extras = torch.cat((extras, -turn * compensation / 12.), 1)
         return Features(planes.float(), torch.cat((counts, extras), 1), legal, classes, libs)
 
     def step(self, state: Tensor, action: Tensor, liberties: Tensor) -> Tensor:
@@ -119,6 +131,12 @@ class TensorGame:
             a, b, c = (reach[:, self.adj] * self.edge).unbind(-1)
             reach = torch.where(color == 0, reach | a | b | c, reach)
         return (reach == 1).float() - (reach == 2).float()
+
+    def certified(self, state: Tensor) -> Tensor:
+        """Enough secure points for a strict win even if every other point is lost."""
+        safe = self.secure_points(state)
+        return ((safe == 1).sum(1) * 2 > self.n + self.komi) | (
+            (safe == -1).sum(1) * 2 > self.n - self.komi)
 
     def secure_points(self, state: Tensor) -> Tensor:
         """Signed stones and adjacent single-point eyes safe under repeated passes.

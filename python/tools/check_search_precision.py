@@ -12,7 +12,7 @@ from zipfile import ZipFile
 import torch
 
 from python.rl.config import ModelConfig, action_size_for_side
-from python.rl.model import build_model
+from python.rl.model import HoneycombNet
 from python.rl.tensor_game import TensorGame
 from python.rl.tensor_search import TensorSearch
 from python.rl.tensor_train import live_positions, sync
@@ -34,8 +34,8 @@ def sample_states(game, actions):
 
 @torch.no_grad()
 def compare(game, model, states, simulations, batch, seed):
-    full = TensorSearch(game, model, simulations)
-    half = TensorSearch(game, deepcopy(model).half(), simulations)
+    full = TensorSearch(game, model, simulations, rescale_q=game.liberty_planes)
+    half = TensorSearch(game, deepcopy(model).half(), simulations, rescale_q=game.liberty_planes)
     rng = torch.Generator(device=game.device).manual_seed(seed)
     for mode in ("selfplay", "evaluation"):
         for phase, positions in states.items():
@@ -64,7 +64,7 @@ def sweep_batches(game, model, states, simulations, seed, sizes=(256, 512, 1024)
     """Replay identical decisions in rotating order. Time search only."""
     if any(len(states) % n for n in sizes):
         raise ValueError("The sample count must be divisible by each batch size")
-    search = TensorSearch(game, model, simulations)
+    search = TensorSearch(game, model, simulations, rescale_q=game.liberty_planes)
     rng = torch.Generator(device=game.device).manual_seed(seed)
     noise = -torch.empty(len(states), game.n + 1, device=game.device).exponential_(generator=rng).log()
     search.decide(states[:32], noise[:32])
@@ -103,9 +103,14 @@ def main():
     with ZipFile(args.archive) as archive:
         cfg = json.loads(archive.read("settings.json"))
         side, iteration = cfg["side"], cfg["iterations"]
-        game = TensorGame(side, device, cfg["komi"])
-        model = build_model(ModelConfig(architecture="honeycomb", board_side=side, channels=64,
-                                        residual_blocks=4, action_size=action_size_for_side(side)))
+        komi = cfg["komi"]
+        if cfg.get("auto_komi"):
+            komi = json.loads(archive.read("metrics.jsonl").splitlines()[-1])["komi"]
+        game = TensorGame(side, device, komi, liberty_planes=cfg.get("liberty_planes", False))
+        shape = (ModelConfig(**cfg["model"]) if "model" in cfg else
+                 ModelConfig(architecture="honeycomb", board_side=side, channels=64,
+                             residual_blocks=4, action_size=action_size_for_side(side)))
+        model = HoneycombNet(shape, liberty_planes=game.liberty_planes)
         model.load_state_dict(torch.load(BytesIO(archive.read(f"model_{iteration}.pt")),
                                          map_location="cpu", weights_only=True))
         trajectories = []

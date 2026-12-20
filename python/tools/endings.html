@@ -1,0 +1,88 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>三气围棋 · 终局计分复核</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:28px 4vw 60px;background:#f5f4ef;color:#182f33;font:16px/1.65 system-ui,sans-serif;max-width:1340px}
+h1,h2,p{margin:8px 0}h1{font-size:clamp(26px,4vw,42px)}h2{font-size:21px}small,footer{color:#456369}
+.grid,.stats,nav{display:flex;gap:14px;flex-wrap:wrap;margin:16px 0}.grid>*,.stats>*{flex:1 1 330px;min-width:0}
+article,.stats>div{background:white;border:1px solid #dddcd4;border-radius:14px;padding:16px}
+.stats>div{flex-basis:165px}.stats b{font-size:28px;display:block;color:#146559}
+button,select{color:inherit;background:white;border:1px solid #abbeba;border-radius:7px;font:inherit;padding:6px 10px;cursor:pointer;max-width:100%}
+button:hover{background:#daeee7}select{background:#163f43;color:white}
+svg{display:block;width:100%;max-height:510px}.score{font-variant-numeric:tabular-nums}
+.note{background:#e4efe9;border-left:4px solid #197562;padding:14px}
+table{border-collapse:collapse;width:100%;text-align:right}th,td{border-bottom:1px solid #dae2df;padding:8px 4px}th:first-child,td:first-child{text-align:left}
+@media(max-width:650px){body{padding:18px 3vw}article{padding:10px}.stats>div{flex-basis:40%}table{font-size:13px}}
+</style>
+<small>TRILIBGO　/　边长 3　·　白贴 2.5　·　种子 37</small>
+<h1>同一盘棋，怎样数才算赢？</h1>
+<p>40 轮自博弈的 320 个末盘。左边按训练规则数面积，右边可以换一种判死方法，或查看继续行棋后的盘面。</p>
+<div class="stats"><div><b>320 / 320</b>独立数面积与日志一致</div><div><b>288 / 320</b>触及 108 手上限</div><div><b>114 / 320</b>保守清死改变分差</div><div><b>5 / 320</b>一气全删改变赢家</div></div>
+<nav id="cases"></nav>
+<nav><select id="pick" aria-label="选择棋局"></select><select id="mode" aria-label="右侧计分方式">
+<option value="secure">保守清死</option><option value="simple">一气全删 · 模拟 Qt 建议</option>
+<option value="after">下一手 · 最大化即时面积</option>
+<option value="policy">第 40 轮裸策略续下</option><option value="greedy">贪心续下</option><option value="leader_pass">领先方始终停着</option>
+</select></nav>
+<section id="note" class="note"></section>
+<div class="grid"><article id="left"></article><article id="right"></article></div>
+<p>● 黑子　○ 白子　深色小方块为黑空，白色小方块为白空，十字为中立点。红圈标出右图发生变化的顶点。点位采用 Python 棋谱坐标。</p>
+<p id="detail"></p>
+<details open><summary>怎样读这些结果</summary>
+<p>盘面数子把所有未被提走的棋子计入面积。空区只接触一色就归该色。保守清死只移除被稳活墙完全包住、内部仅剩一个空点且没有其他守方棋子的敌子。未清除不代表已证明活棋。</p>
+<p>一气全删会误伤对杀。后四项会实际改变行棋，不能当作原盘面的另一种算分。续下实验保留轮次和劫，至双停或再走 108 手。领先方始终停着时，对手用第 40 轮裸策略。贪心优先提最多子，同分随机。</p></details>
+<div class="grid"><article><h2>训练轨迹</h2><div id="curve"></div>
+<small>蓝绿色为提子题命中率，橙色为救棋题命中率，灰色为截断率。每种题各 128 题，不能代替实战。</small></article>
+<article><h2>换色实战 · 各 48 盘</h2><table id="arena"></table><small>同一批 24 个开局交换黑白。胜场包含达到手数上限后按盘面计分的棋局。</small></article></div>
+<footer>编号采用训练轮次和当轮局号。证据只覆盖这次训练的自博弈棋谱。竞技场压缩包只有汇总，无法复盘其中的单局。</footer>
+<script>
+const D=__PAYLOAD__;
+const $=id=>document.getElementById(id), pick=$('pick'),mode=$('mode');
+const examples=[
+ [31,1,'secure','两眼与死子','黑 29 子有 B7、A3 两个独立眼，白 22 子共用最后一气 E6。白不能靠填 E6 活下来。清死后黑胜从 5.5 变为 51.5。'],
+ [8,6,'simple','共用最后一气','E4 是黑 49 子和白 4 子唯一的气。轮黑可提 4 子。若把两串同时删光，只剩贴目决定胜负。切换到下一手可查看黑提白。'],
+ [11,4,'after','一手提 53 子','白 53 子只有 B3 一气。黑走 B3 可以提清全盘，空区立即从白空变成黑空。这个分数仍然会随白方应手改变。'],
+ [1,1,'simple','双停也有争议','第 34 手双停。盘面有 19 个中立点。直接数白胜 1.5，一气全删后黑胜 2.5。双方同意停着并不能证明一气棋全死。'],
+ [40,7,'after','胜负稳，分差未定','仅凭黑方的稳活棋和单点眼就已保证至少 46 点。黑还可在 D10 提 5 子。此处胜负比归属标签可靠。'],
+ [37,8,'policy','继续走后翻盘','截断时黑领先 25.5。双方改用第 40 轮裸策略继续行棋，最后变成白领先 56.5。只说明此盘对后续行棋敏感。']];
+const label=r=>'第 '+r.iteration+' 轮 · 第 '+r.game+' 盘';
+D.rows.forEach((r,i)=>pick.add(new Option(label(r)+(r.end==='max_moves'?' · 截断':' · 双停'),i)));
+function showExample(e){pick.value=D.rows.findIndex(r=>r.iteration===e[0]&&r.game===e[1]);mode.value=e[2];draw()}
+examples.forEach(e=>{let b=document.createElement('button');b.textContent=e[3];b.onclick=()=>showExample(e);$('cases').append(b)});
+function margin(d){return (d>0?'黑胜 ':'白胜 ')+Math.abs(d).toFixed(1)}
+function render(id,title,board,original,komi){
+ const owner=board.slice(),seen=new Set();
+ board.forEach((v,i)=>{if(v||seen.has(i))return;let q=[i],border=new Set();seen.add(i);
+ for(let p of q)for(let n of D.edges[p]){if(board[n])border.add(board[n]);else if(!seen.has(n)){q.push(n);seen.add(n)}}
+ if(border.size===1)q.forEach(p=>owner[p]=[...border][0]);});
+ let count=(xs,v)=>xs.filter(x=>x===v).length,bs=count(board,1),ws=count(board,2),b=count(owner,1),w=count(owner,2);
+ let xy=D.points.map(([x,y])=>[260+x*52,240+y*52]),s='<svg viewBox="0 0 520 480"><rect width="520" height="480" rx="12" fill="#ebd5a9"/>';
+ xy.forEach(([x,y],i)=>D.edges[i].forEach(j=>{if(j>i)s+='<line x1="'+x+'" y1="'+y+'" x2="'+xy[j][0]+'" y2="'+xy[j][1]+'" stroke="#957954" stroke-width="1.5"/>'}));
+ xy.forEach(([x,y],i)=>{let c=board[i],o=owner[i],color=o===1?'#14262a':'#fffdf8',name=D.points[i][2];
+ s+='<g transform="translate('+x+' '+y+')"><title>'+name+' · '+(c?'棋子':o?'空地':'中立')+'</title>';
+ if(original&&original[i]!==c)s+='<circle r="22" stroke="#b24028" stroke-width="3" fill="none"/>';
+ if(c)s+='<circle r="18" fill="'+color+'" stroke="#6b6150"/>';
+ else if(o)s+='<rect x="-6" y="-6" width="12" height="12" fill="'+color+'" stroke="#6b6150"/>';
+ else s+='<path d="M-5 0H5 M0 -5V5" stroke="#764d1a" stroke-width="2"/>';
+ s+='<text text-anchor="middle" y="'+(c?4:-10)+'" font-size="11" fill="'+(c===1?'white':'#14262a')+'">'+name+'</text></g>'});
+ $(id).innerHTML='<h2>'+title+'　'+margin(b-w-komi)+'</h2>'+s+'</svg><div class="score">黑　'+bs+' 子 + '+(b-bs)+' 空 = '+b+'<br>白　'+ws+' 子 + '+(w-ws)+' 空 + '+komi+' 贴目 = '+(w+komi)+'<br>中立　'+count(owner,0)+' 点</div>';
+}
+function draw(){
+ let r=D.rows[+pick.value],ex=examples.find(e=>e[0]===r.iteration&&e[1]===r.game);
+ for(let o of mode.options)o.disabled=!(r.scores[o.value]||r[o.value]);
+ if(mode.selectedOptions[0].disabled)mode.value='secure';
+ let k=mode.value,other=r.scores[k]?.board||(k==='after'?r.after:r[k].board.map(x=>x===-1?2:x));
+ render('left','原盘数子',r.board,null,r.komi);render('right',mode.selectedOptions[0].text,other,r.board,r.komi);
+ $('note').textContent=(ex?ex[4]:'本盘共 '+r.length+' 手。')+' '+(r.secure?'领先方按保守下界可守住胜局。':'保守下界不足以确定赢家。');
+ $('detail').textContent='末手 '+r.last+'，本局共提 '+r.captures+' 子。最后九个盘面黑减白分差为 '+r.last8.join(' → ')+
+ (k==='after'?'。走 '+r.best_label+' 提 '+r.taken+' 子。'+(r.flip?'若对方也最大化即时面积，变成'+margin(r.reply_margin)+'。':''):
+ r[k]?.finished!==undefined?(r[k].finished?'。续下以双停结束。':'。续下仍达上限。'):'。');
+}
+pick.onchange=mode.onchange=draw;showExample(examples[0]);
+let chart='<svg viewBox="0 0 530 262">';
+for(let i=0;i<=4;i++){let y=220-50*i;chart+='<path stroke="#d2dad8" d="M50 '+y+'h460"/><text x="2" y="'+(y+5)+'" font-size="14">'+i*25+'%</text>'}
+for(let [field,color] of [['max_moves_rate','#92a3a4'],['capture_top1','#117268'],['extend_top1','#d35c2a']])
+ chart+='<polyline fill="none" stroke="'+color+'" stroke-width="3" points="'+D.metrics.map((m,i)=>(50+460*i/39)+','+(220-200*m[field])).join(' ')+'"/>';
+$('curve').innerHTML=chart+'<text x="50" y="247">第 1 轮</text><text x="444" y="247">40 轮</text></svg>';
+$('arena').innerHTML='<tr><th>网络</th><th>对手</th><th>胜场</th><th>分差</th><th>截断</th></tr>'+D.arena.map((a,i)=>'<tr><td>'+(i>=4?'搜索':'裸策略')+(a.model==='untrained'?' · 初始':' · 40')+'</td><td>'+(a.opponent==='random'?'随机':'贪心')+'</td><td>'+(a.wins_black+a.wins_white)+'</td><td>'+a.mean_margin.toFixed(1)+'</td><td>'+a.capped_games+'</td></tr>').join('');
+</script></html>

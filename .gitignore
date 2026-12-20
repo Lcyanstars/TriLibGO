@@ -30,6 +30,8 @@ dist/
 /artifacts/gumbel/
 /artifacts/gumbel_neutral/
 /artifacts/colab/
+/artifacts/audit/
+/artifacts/tensor/
 /artifacts/stage*/
 /artifacts/parallel_smoke/
 /artifacts/probes/

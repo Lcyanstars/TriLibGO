@@ -349,13 +349,23 @@ class HoneycombNet(nn.Module):
         self.liberties = nn.Linear(width, 7)
         self.pooled = nn.Sequential(nn.Linear(width, width), nn.SiLU(), nn.Linear(width, 3))
 
-    def forward(self, x: torch.Tensor, global_features: torch.Tensor | None = None) -> ModelOutputs:
+    def _encode(self, x: torch.Tensor, global_features: torch.Tensor | None) -> torch.Tensor:
         features = self.stem(x.transpose(1, 2))
         if global_features is not None:
             features = features + self.global_encoder(global_features).unsqueeze(1)
         for block in self.blocks:
             features = block(features, self.adjacency)
-        features = self.norm(features)
+        return self.norm(features)
+
+    def policy_value(self, x: torch.Tensor, global_features: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Inference head for tree search. Skip spatial training targets."""
+        dtype = self.stem.weight.dtype
+        features = self._encode(x.to(dtype), global_features.to(dtype))
+        passed, value, _ = self.pooled(features.mean(dim=1)).unbind(dim=-1)
+        return torch.cat((self.policy(features).squeeze(-1), passed[:, None]), dim=1), value.tanh()
+
+    def forward(self, x: torch.Tensor, global_features: torch.Tensor | None = None) -> ModelOutputs:
+        features = self._encode(x, global_features)
         passed, value, score = self.pooled(features.mean(dim=1)).unbind(dim=-1)
         return ModelOutputs(
             policy_logits=torch.cat((self.policy(features).squeeze(-1), passed[:, None]), dim=1),

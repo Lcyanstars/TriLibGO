@@ -8,10 +8,9 @@ follow standard Go conventions.
 
 - The board is a hexagonal honeycomb region with `side_length` cells per side.
 - Stones are placed on vertices (corners of the hexagons), not in cells.
-- For `side_length = N`, there are `3*N*(N+1) + 1` vertices. Example: N=4 → 96
-  vertices.
-- Interior vertices have exactly 3 adjacent vertices (liberties). Boundary
-  vertices have 2.
+- For `side_length = N`, the board has `6*N*N` vertices, including `6*N`
+  vertices of degree two. The rest have degree three. Only empty neighbours
+  are liberties. Count each distinct liberty of a connected chain once.
 
 ## Turns
 
@@ -26,23 +25,30 @@ follow standard Go conventions.
 - Connected stones (chains) share liberties.
 - When a move causes an opponent chain to have zero liberties, that chain is
   captured and removed from the board.
-- Captured stones are counted for scoring.
+- Captured stones leave the board. They carry no separate prisoner bonus.
 
 ## Ko
 
 - Simple ko: a move that would return the board to its **immediately preceding**
   state (same stone positions) is illegal.
-- This prevents infinite capture-recapture loops.
+- This prevents immediate recapture but can allow longer cycles.
 
 ## Endgame
 
-- The game ends after **two consecutive passes**.
-- Before scoring, an optional dead-stone cleanup pass runs: stones in chains
-  with ≤1 liberty are treated as dead and removed. This is a simple heuristic,
-  not a full life-death analysis.
-- Scoring: Chinese-style area scoring.
-  - A player's score = their stones on the board + empty vertices they surround.
-  - Komi (compensation points for White) is configurable and may vary by training attempt.
+- Two consecutive passes trigger scoring in RL and review in the desktop app.
+  The app suggests removal for chains with at most one liberty. Players can
+  override these suggestions. A capturable chain may itself capture first.
+- Count surviving stones and flood connected empty regions using the actual
+  edges. Assign a region only when its nonempty boundary contains just one
+  color. Mixed and borderless regions count for neither player. Board edges
+  contribute no extra color. Add komi once to White. Higher total wins.
+- The `gumbel_neutral` recipe counts the position as played without removing
+  dead stones. Clearing an agreed dead chain requires recomputing regions
+  after removal. The optional Python local search and simple cleanup are
+  estimates. Neither establishes perfect play.
+- A move budget is a training setting. The legacy runner scores the current
+  board at the cap. The tensor experiment separates unresolved caps from
+  ordinary results. See [the scoring audit](scoring-audit.md).
 
 ## Differences from Standard Go
 

@@ -71,11 +71,11 @@ def liberty_target_classes(state: GameState) -> np.ndarray:
     return targets
 
 
-def encode_state(state: GameState, history: int = 2) -> np.ndarray:
+def encode_state(state: GameState, history: int = 2, *, legal_moves: list[Move] | None = None) -> np.ndarray:
     planes: list[np.ndarray] = []
     current, opponent = _encode_board_for_player(state.board, state.to_play)
     legal = np.zeros(state.topology.vertex_count, dtype=np.float32)
-    for move in state.legal_moves():
+    for move in state.legal_moves() if legal_moves is None else legal_moves:
         if move.kind == "place":
             legal[move.index] = 1.0
     last_move = np.zeros(state.topology.vertex_count, dtype=np.float32)

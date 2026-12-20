@@ -6,9 +6,9 @@ import numpy as np
 import torch
 
 from .config import ExperimentConfig, action_size_for_side
-from .encoder import encode_state, liberty_global_features
+from .encoder import encode_state, liberty_global_features, move_to_action
 from .game import GameState, Stone
-from .model import PolicyValueNet, evaluate_model
+from .model import PolicyModel, evaluate_model
 
 
 @dataclass
@@ -73,23 +73,27 @@ def suggest_dead_groups_from_ownership(
     return suggestions
 
 
-def analyze_state(model: PolicyValueNet, state: GameState, cfg: ExperimentConfig) -> PositionAnalysis:
+def analyze_state(model: PolicyModel, state: GameState, cfg: ExperimentConfig) -> PositionAnalysis:
     with torch.no_grad():
-        planes = torch.from_numpy(encode_state(state, cfg.model.input_history)).unsqueeze(0)
-        global_features = torch.from_numpy(liberty_global_features(state)).unsqueeze(0)
+        device = next(model.parameters(), torch.empty(0)).device
+        moves = state.legal_moves()
+        planes = torch.from_numpy(encode_state(state, cfg.model.input_history, legal_moves=moves)).unsqueeze(0).to(device)
+        global_features = torch.from_numpy(liberty_global_features(state)).unsqueeze(0).to(device)
         model_outputs = evaluate_model(model, planes, global_features)
         logits = model_outputs.policy_logits
         value = model_outputs.value
         ownership = model_outputs.ownership
         score = model_outputs.score
-        policy = torch.softmax(logits, dim=-1).squeeze(0).cpu().numpy()
+        legal = [move_to_action(m, state) for m in moves]
+        policy = np.zeros(logits.shape[-1], dtype=np.float32)
+        policy[legal] = torch.softmax(logits[0, legal], dim=-1).cpu().numpy()
     expected_action_size = action_size_for_side(cfg.model.board_side)
     if policy.shape[0] != expected_action_size:
         raise ValueError(f"Policy size mismatch: expected {expected_action_size}, got {policy.shape[0]}")
     perspective = 1.0 if state.to_play == Stone.BLACK else -1.0
     ownership_black_perspective = ownership.squeeze(0).cpu().numpy() * perspective
     score_black_minus_white = float(score.item() * perspective)
-    top_indices = np.argsort(policy)[::-1][:8]
+    top_indices = sorted(legal, key=policy.__getitem__, reverse=True)[:8]
     return PositionAnalysis(
         winrate=float((value.item() + 1.0) / 2.0),
         top_actions=[(int(index), float(policy[index])) for index in top_indices],

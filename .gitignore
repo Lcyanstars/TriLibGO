@@ -26,6 +26,10 @@ dist/
 
 # Training artifacts (generated, large)
 /artifacts/smoke/
+/artifacts/honeycomb/
+/artifacts/gumbel/
+/artifacts/gumbel_neutral/
+/artifacts/colab/
 /artifacts/stage*/
 /artifacts/parallel_smoke/
 /artifacts/probes/

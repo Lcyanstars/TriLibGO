@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, Generator, TypeVar
 
 import numpy as np
 import torch
 
 from .config import MCTSConfig
-from .encoder import action_size, encode_state, liberty_global_features
+from .encoder import action_size, encode_state, liberty_global_features, move_to_action
 from .game import GameState, Move, Stone
 from .model import evaluate_model
 
@@ -30,6 +30,10 @@ class SearchResult:
     policy: np.ndarray
     root_value: float
     root_score: float
+    selected_action: int | None = None
+
+    def best_action(self) -> int:
+        return self.selected_action if self.selected_action is not None else int(self.policy.argmax())
 
 
 def softmax_masked(logits: np.ndarray, legal_actions: list[int]) -> np.ndarray:
@@ -38,6 +42,11 @@ def softmax_masked(logits: np.ndarray, legal_actions: list[int]) -> np.ndarray:
     exp = np.exp(masked - np.max(masked))
     exp_sum = np.sum(exp)
     return exp / exp_sum if exp_sum > 0 else np.zeros_like(logits)
+
+
+Evaluation = tuple[np.ndarray, float, float, list[int]]
+Result = TypeVar("Result")
+SearchTask = Generator[list[GameState], list[Evaluation], Result]
 
 
 class MCTS:
@@ -61,17 +70,86 @@ class MCTS:
         self.root_prior_shaper = root_prior_shaper
 
     def run(self, state: GameState) -> SearchResult:
+        return self.run_tasks([self.search(state)])[0]
+
+    def run_tasks(self, tasks: list[SearchTask[Result]]) -> list[Result]:
+        """Coalesce leaf requests across independent games on the same model."""
+        active = {i: (task, None) for i, task in enumerate(tasks)}
+        finished: dict[int, Result] = {}
+        while active:
+            states = []
+            requests = []
+            for i, (task, response) in active.items():
+                try:
+                    pending = task.send(response)
+                except StopIteration as done:
+                    finished[i] = done.value
+                    continue
+                requests.append((i, task, len(states), len(states) + len(pending)))
+                states.extend(pending)
+            outputs = self._evaluate_many(states) if states else []
+            active = {i: (task, outputs[start:end]) for i, task, start, end in requests}
+        return [finished[i] for i in range(len(tasks))]
+
+    def search(self, state: GameState) -> SearchTask[SearchResult]:
         root = Node(1.0)
-        root_policy, root_value, root_score = self._evaluate(state)
-        legal_actions = self._legal_actions(state, root_value, root_score)
+        root_policy, root_value, root_score, actions = (yield [state])[0]
+        legal_actions = self._apply_consecutive_pass_guard(state, actions, root_value, root_score)
         priors = softmax_masked(root_policy, legal_actions)
         priors = self._apply_pass_prior_penalty(state, legal_actions, priors)
         priors = self._apply_root_prior_shaper(state, legal_actions, priors)
         self._expand(root, legal_actions, priors)
+        if getattr(self.config, "gumbel_candidates", 0) > 0:
+            return (yield from self._gumbel_root(state, root, priors, root_value, root_score))
         self._add_root_noise(root, legal_actions)
+        yield from self._simulate(state, root, self.config.simulations)
+        visits = np.zeros(action_size(state), dtype=np.float32)
+        for action, child in root.children.items():
+            visits[action] = child.visit_count
+        return SearchResult(visits / max(np.sum(visits), 1.0), root_value, root_score)
 
-        remaining = self.config.simulations
+    def _gumbel_root(self, state: GameState, root: Node, priors: np.ndarray,
+                     value: float, score: float) -> SearchTask[SearchResult]:
+        """Sequential halving at the root, PUCT below it. Noise affects play only."""
+        actions = list(root.children)
+        budget = self.config.simulations
+        if budget < 1 or not actions:
+            raise ValueError("Gumbel search requires a simulation and a legal action")
+        log_prior = np.log(np.maximum(priors, 1e-30))
+        ranking = log_prior.copy()
+        if self.root_noise_enabled:
+            ranking[actions] += np.random.gumbel(size=len(actions))
+        count = min(budget, len(actions), self.config.gumbel_candidates)
+        candidates = sorted(actions, key=ranking.__getitem__, reverse=True)[:count]
+        while budget:
+            rounds = max(1, math.ceil(math.log2(len(candidates))))
+            per_action = max(1, budget // (rounds * len(candidates)))
+            n = min(budget, per_action * len(candidates))
+            if rounds == 1:
+                n = budget
+            yield from self._simulate(state, root, n, candidates)
+            budget -= n
+            # Children store values for the opponent. Impute unvisited actions
+            # with the root estimate mixed with the prior-weighted visited Q.
+            visited = [a for a in actions if root.children[a].visit_count]
+            mass = sum(float(priors[a]) for a in visited)
+            mean_q = sum(float(priors[a]) * -root.children[a].value for a in visited) / max(mass, 1e-30)
+            mixed = (value + root.visit_count * mean_q) / (1 + root.visit_count)
+            q = np.full_like(priors, mixed)
+            for a in visited:
+                q[a] = -root.children[a].value
+            bonus = self.config.gumbel_q_scale * q
+            candidates.sort(key=lambda a: ranking[a] + bonus[a], reverse=True)
+            candidates = candidates[:(len(candidates) + 1) // 2]
+        target = softmax_masked(log_prior + bonus, actions)
+        return SearchResult(target, value, score, candidates[0])
+
+    def _simulate(self, state: GameState, root: Node, remaining: int,
+                  forced: list[int] | None = None) -> SearchTask[None]:
         batch_size = max(1, int(getattr(self.config, "simulation_batch_size", 1)))
+        if forced:
+            batch_size = min(batch_size, len(forced))
+        step = 0
         while remaining > 0:
             pending: list[tuple[list[Node], Node, GameState]] = []
             for _ in range(min(batch_size, remaining)):
@@ -79,7 +157,12 @@ class MCTS:
                 node = root
                 search_path = [node]
                 while node.children:
-                    action, node = self._select_child(node)
+                    if node is root and forced:
+                        action = forced[step % len(forced)]
+                        step += 1
+                        node = root.children[action]
+                    else:
+                        action, node = self._select_child(node)
                     move = Move.pass_turn() if action == search_state.topology.vertex_count else Move.place(action)
                     search_state.apply_move(move)
                     search_path.append(node)
@@ -96,43 +179,34 @@ class MCTS:
 
             if not pending:
                 continue
-            evaluations = self._evaluate_many([item[2] for item in pending])
-            for (search_path, node, search_state), (policy_logits, value, score) in zip(pending, evaluations):
-                legal_actions = self._legal_actions(search_state, value, score)
+            evaluations = yield [item[2] for item in pending]
+            for (search_path, node, search_state), (policy_logits, value, score, actions) in zip(pending, evaluations):
+                legal_actions = self._apply_consecutive_pass_guard(search_state, actions, value, score)
                 priors = softmax_masked(policy_logits, legal_actions)
                 priors = self._apply_pass_prior_penalty(search_state, legal_actions, priors)
                 self._expand(node, legal_actions, priors)
                 self._complete_reserved_path(search_path, value)
 
-        visits = np.zeros(action_size(state), dtype=np.float32)
-        for action, child in root.children.items():
-            visits[action] = child.visit_count
-        return SearchResult(
-            policy=visits / max(np.sum(visits), 1.0),
-            root_value=root_value,
-            root_score=root_score,
-        )
-
-    def _evaluate(self, state: GameState) -> tuple[np.ndarray, float, float]:
-        return self._evaluate_many([state])[0]
-
-    def _evaluate_many(self, states: list[GameState]) -> list[tuple[np.ndarray, float, float]]:
-        encoded = torch.from_numpy(np.stack([encode_state(state, self.input_history) for state in states])).to(self.device)
+    @torch.inference_mode()
+    def _evaluate_many(self, states: list[GameState]) -> list[Evaluation]:
+        moves = [state.legal_moves() for state in states]
+        planes = [encode_state(s, self.input_history, legal_moves=m) for s, m in zip(states, moves)]
+        encoded = torch.from_numpy(np.stack(planes)).to(self.device)
         global_features = torch.from_numpy(np.stack([liberty_global_features(state) for state in states])).to(self.device)
         was_training = bool(getattr(self.model, "training", False))
-        self.model.eval()
-        with torch.no_grad():
-            model_outputs = evaluate_model(self.model, encoded, global_features)
-            logits = model_outputs.policy_logits
-            value = model_outputs.value
-            score = model_outputs.score
         if was_training:
-            self.model.train()
-        logits_np = logits.cpu().numpy()
-        values_np = value.cpu().numpy()
-        scores_np = score.cpu().numpy()
+            self.model.eval()
+        try:
+            model_outputs = evaluate_model(self.model, encoded, global_features)
+        finally:
+            if was_training:
+                self.model.train()
+        # One host synchronization per leaf batch on CUDA.
+        output = torch.cat((model_outputs.policy_logits, model_outputs.value[:, None],
+                            model_outputs.score[:, None]), dim=1).cpu().numpy()
         return [
-            (logits_np[index], float(values_np[index]), float(scores_np[index]))
+            (output[index, :-2], float(output[index, -2]), float(output[index, -1]),
+             [move_to_action(move, states[index]) for move in moves[index]])
             for index in range(len(states))
         ]
 
@@ -163,11 +237,6 @@ class MCTS:
                 best_child = child
         assert best_child is not None
         return best_action, best_child
-
-    def _legal_actions(self, state: GameState, predicted_value: float, predicted_score: float) -> list[int]:
-        legal_moves = state.legal_moves()
-        legal_actions = [state.topology.vertex_count if move.kind == "pass" else move.index for move in legal_moves]
-        return self._apply_consecutive_pass_guard(state, legal_actions, predicted_value, predicted_score)
 
     def _apply_consecutive_pass_guard(
         self,

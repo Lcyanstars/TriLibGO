@@ -311,8 +311,68 @@ class GlobalPoolPolicyValueNet(PolicyValueNet):
         return features
 
 
-def build_model(cfg: ModelConfig) -> PolicyValueNet:
+class HoneycombBlock(nn.Module):
+    """Share weights across both vertex orientations and all edge directions."""
+
+    def __init__(self, width: int) -> None:
+        super().__init__()
+        self.norm = nn.LayerNorm(width)
+        self.update = nn.Sequential(nn.Linear(3 * width, width), nn.SiLU(), nn.Linear(width, width))
+
+    def forward(self, x: torch.Tensor, adjacency: torch.Tensor) -> torch.Tensor:
+        local = self.norm(x)
+        neighbors = adjacency @ local
+        context = local.mean(dim=1, keepdim=True).expand_as(local)
+        return x + self.update(torch.cat((local, neighbors, context), dim=-1))
+
+
+class HoneycombNet(nn.Module):
+    """Graph policy-value network with the same input and export contract as the CNN."""
+
+    def __init__(self, cfg: ModelConfig) -> None:
+        super().__init__()
+        self.board_side = cfg.board_side
+        self.global_feature_count = cfg.global_feature_count
+        topology = BoardTopology(cfg.board_side)
+        self.vertex_count = topology.vertex_count
+        adjacency = torch.zeros(self.vertex_count, self.vertex_count)
+        for vertex, neighbors in enumerate(topology.adjacency):
+            adjacency[vertex, neighbors] = 1
+        self.register_buffer("adjacency", adjacency)
+        width = cfg.channels
+        self.stem = nn.Linear(input_planes_for_history(cfg.input_history), width)
+        self.global_encoder = nn.Linear(self.global_feature_count, width, bias=False)
+        self.blocks = nn.ModuleList(HoneycombBlock(width) for _ in range(cfg.residual_blocks))
+        self.norm = nn.LayerNorm(width)
+        self.policy = nn.Linear(width, 1)
+        self.ownership = nn.Linear(width, 1)
+        self.liberties = nn.Linear(width, 7)
+        self.pooled = nn.Sequential(nn.Linear(width, width), nn.SiLU(), nn.Linear(width, 3))
+
+    def forward(self, x: torch.Tensor, global_features: torch.Tensor | None = None) -> ModelOutputs:
+        features = self.stem(x.transpose(1, 2))
+        if global_features is not None:
+            features = features + self.global_encoder(global_features).unsqueeze(1)
+        for block in self.blocks:
+            features = block(features, self.adjacency)
+        features = self.norm(features)
+        passed, value, score = self.pooled(features.mean(dim=1)).unbind(dim=-1)
+        return ModelOutputs(
+            policy_logits=torch.cat((self.policy(features).squeeze(-1), passed[:, None]), dim=1),
+            value=value.tanh(),
+            ownership=self.ownership(features).squeeze(-1).tanh(),
+            score=score,
+            liberty_logits=self.liberties(features).transpose(1, 2),
+        )
+
+
+PolicyModel = PolicyValueNet | HoneycombNet
+
+
+def build_model(cfg: ModelConfig) -> PolicyModel:
     architecture = str(getattr(cfg, "architecture", "conv2d_resnet")).strip().lower()
+    if architecture == "honeycomb":
+        return HoneycombNet(cfg)
     if architecture == "conv2d_resnet":
         return PolicyValueNet(cfg)
     if architecture == "global_pool_resnet":

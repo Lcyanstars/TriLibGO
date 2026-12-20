@@ -18,6 +18,9 @@ def main() -> None:
 
     for name, expected in fixtures.items():
         config, moves = parse_record(ROOT / "records" / name)
+        # fixtures.json describes the board after the recorded moves, before
+        # any optional dead-stone adjudication used by RL experiments.
+        config.cleanup_dead_stones = False
         state = GameState(config)
         for move in moves:
             if not state.is_legal(move):

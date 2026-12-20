@@ -1,0 +1,57 @@
+{
+  "name": "gumbel_side3",
+  "seed": 17,
+  "model": {
+    "architecture": "honeycomb",
+    "board_side": 3,
+    "input_history": 2,
+    "channels": 64,
+    "residual_blocks": 4
+  },
+  "rules": {
+    "komi": 2.5,
+    "opening_no_pass_moves": 8,
+    "cleanup_dead_stones": false
+  },
+  "mcts": {
+    "simulations": 16,
+    "simulation_batch_size": 8,
+    "pass_prior_scale": 0.5,
+    "temperature_opening_moves": 10,
+    "gumbel_candidates": 8,
+    "gumbel_q_scale": 3.0
+  },
+  "selfplay": {
+    "workers": 1,
+    "concurrent_games": 8,
+    "games_per_iteration": 8,
+    "iterations": 40,
+    "max_moves": 108,
+    "replay_window": 16000
+  },
+  "training": {
+    "device": "auto",
+    "tactic_eval_positions": 256,
+    "batch_size": 64,
+    "learning_rate": 0.0003,
+    "steps_per_iteration": 24,
+    "liberty_loss_weight": 0.3,
+    "score_loss_scale": 12,
+    "checkpoint_dir": "artifacts/gumbel/checkpoints",
+    "best_dir": "artifacts/gumbel/best",
+    "replay_dir": "artifacts/gumbel/replay"
+  },
+  "evaluation": {
+    "interval": 5,
+    "opening_moves": 4,
+    "games": 8,
+    "simulations": 16
+  },
+  "telemetry": {
+    "selfplay_dir": "artifacts/gumbel/selfplay",
+    "report_path": "artifacts/gumbel/report.html"
+  },
+  "export": {
+    "onnx_path": "artifacts/gumbel/model.onnx"
+  }
+}

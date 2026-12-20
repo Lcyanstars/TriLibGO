@@ -6,11 +6,11 @@ from pathlib import Path
 import torch
 
 from .config import ExperimentConfig, input_planes_for_history, vertex_count_for_side
-from .model import PolicyValueNet, build_model
+from .model import PolicyModel, build_model
 
 
 class OnnxPolicyValueNet(torch.nn.Module):
-    def __init__(self, model: PolicyValueNet) -> None:
+    def __init__(self, model: PolicyModel) -> None:
         super().__init__()
         self.model = model
 
@@ -31,7 +31,7 @@ class OnnxPolicyValueNet(torch.nn.Module):
         )
 
 
-def export_model(model: PolicyValueNet, cfg: ExperimentConfig, output_path: str) -> None:
+def export_model(model: PolicyModel, cfg: ExperimentConfig, output_path: str) -> None:
     export_net = build_model(cfg.model)
     export_net.load_state_dict(model.state_dict())
     export_net.eval()

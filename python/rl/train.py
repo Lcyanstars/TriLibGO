@@ -27,10 +27,11 @@ from .config import (
 )
 from .eval import evaluate_candidate
 from .export import export_model
-from .model import PolicyValueNet, build_model
+from .model import PolicyModel, build_model
 from .objective import compute_training_objective, empty_training_metrics
 from .replay_buffer import ReplayBuffer
-from .selfplay import SelfPlayGameTrace, TrainingSample, curriculum_strength, generate_selfplay_batch, generate_selfplay_game
+from .tactics import drills, measure, warm_start
+from .selfplay import SelfPlayGameTrace, TrainingSample, curriculum_strength, generate_selfplay_batch, generate_concurrent_games
 
 try:
     from python.tools.render_training_report import load_jsonl, render_html
@@ -46,7 +47,7 @@ def seed_everything(seed: int) -> None:
 
 
 def train_iteration(
-    model: PolicyValueNet,
+    model: PolicyModel,
     optimizer: optim.Optimizer,
     replay: ReplayBuffer,
     cfg: ExperimentConfig,
@@ -173,8 +174,8 @@ def summarize_training_steps(step_metrics: list[dict[str, float]]) -> dict[str, 
 
 def save_checkpoint(
     path: Path,
-    model: PolicyValueNet,
-    incumbent: PolicyValueNet,
+    model: PolicyModel,
+    incumbent: PolicyModel,
     optimizer: optim.Optimizer,
     replay: ReplayBuffer,
     cfg: ExperimentConfig,
@@ -191,6 +192,9 @@ def save_checkpoint(
                 "model": model.state_dict(),
                 "incumbent": incumbent.state_dict(),
                 "optimizer": optimizer.state_dict(),
+                "python_rng": random.getstate(),
+                "numpy_rng": np.random.get_state(),
+                "torch_rng": torch.get_rng_state(),
                 "replay": replay.state_dict(),
                 "config": cfg,
                 "metadata": metadata,
@@ -867,7 +871,7 @@ def curriculum_should_stop_for_metrics(hit_streak: int, cfg: ExperimentConfig, i
     return hit_streak >= patience or iteration >= stop_max_iteration
 
 
-def clone_model(source: PolicyValueNet, cfg: ExperimentConfig, device: torch.device) -> PolicyValueNet:
+def clone_model(source: PolicyModel, cfg: ExperimentConfig, device: torch.device) -> PolicyModel:
     cloned = build_model(cfg.model).to(device)
     cloned.load_state_dict(source.state_dict())
     return cloned
@@ -881,13 +885,12 @@ def partition_games(total_games: int, workers: int) -> list[int]:
 
 
 def generate_selfplay_iteration(
-    model: PolicyValueNet,
+    model: PolicyModel,
     cfg: ExperimentConfig,
     device: torch.device,
     iteration: int,
     progress_callback: Callable[[int, int], None] | None = None,
 ) -> tuple[list[TrainingSample], list[SelfPlayGameTrace]]:
-    del device
     total_games = cfg.selfplay.games_per_iteration
     if total_games <= 0:
         return [], []
@@ -897,12 +900,14 @@ def generate_selfplay_iteration(
     if workers == 1:
         generated = []
         traces: list[SelfPlayGameTrace] = []
-        for game_index in range(total_games):
-            samples, trace = generate_selfplay_game(model, cfg, torch.device("cpu"), exploration_scale=exploration_scale, iteration=iteration)
-            generated.extend(samples)
-            traces.append(trace)
+        concurrency = max(1, cfg.selfplay.concurrent_games)
+        for start in range(0, total_games, concurrency):
+            count = min(concurrency, total_games - start)
+            for samples, trace in generate_concurrent_games(model, cfg, device, count, exploration_scale, iteration):
+                generated.extend(samples)
+                traces.append(trace)
             if progress_callback is not None:
-                progress_callback(game_index + 1, total_games)
+                progress_callback(len(traces), total_games)
         return generated, traces
 
     model_state = {key: value.detach().cpu() for key, value in model.state_dict().items()}
@@ -937,7 +942,7 @@ def promote_best(candidate_path: Path, cfg: ExperimentConfig, metrics: dict[str,
     return best_checkpoint
 
 
-def maybe_export_best(model: PolicyValueNet, cfg: ExperimentConfig) -> str:
+def maybe_export_best(model: PolicyModel, cfg: ExperimentConfig) -> str:
     try:
         export_model(model, cfg, cfg.export.onnx_path.as_posix())
         return cfg.export.onnx_path.as_posix()
@@ -965,7 +970,7 @@ def load_resume_state(
     resume_path: Path,
     cfg: ExperimentConfig,
     device: torch.device,
-) -> tuple[PolicyValueNet, PolicyValueNet, optim.Optimizer, ReplayBuffer, int, int, int, list[SelfPlayGameTrace]]:
+) -> tuple[PolicyModel, PolicyModel, optim.Optimizer, ReplayBuffer, int, int, int, list[SelfPlayGameTrace]]:
     checkpoint = torch.load(resume_path.as_posix(), map_location="cpu", weights_only=False)
     restore_runtime_config_state(checkpoint.get("config"), cfg)
     candidate = build_model(cfg.model).to(device)
@@ -989,13 +994,30 @@ def load_resume_state(
     global_train_step = int(metadata.get("global_train_step", 0))
     curriculum_metric_hit_streak = int(metadata.get("curriculum_metric_hit_streak", 0))
     pending_komi_traces = list(checkpoint.get("pending_komi_traces", []))
+    if "python_rng" in checkpoint:
+        random.setstate(checkpoint["python_rng"])
+        np.random.set_state(checkpoint["numpy_rng"])
+        torch.set_rng_state(checkpoint["torch_rng"])
     return candidate, incumbent, optimizer, replay, start_iteration, global_train_step, curriculum_metric_hit_streak, pending_komi_traces
+
+
+def resolve_device(requested: str) -> torch.device:
+    if requested == "auto":
+        requested = "cuda" if torch.cuda.is_available() else "cpu"
+    device = torch.device(requested)
+    if device.type == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("CUDA requested but unavailable. Check PyTorch and the GPU runtime or use --device cpu.")
+    return device
 
 
 def run_training(cfg: ExperimentConfig, resume: str | None = None) -> None:
     seed_everything(cfg.seed)
-    device = torch.device("cpu")
+    device = resolve_device(cfg.training.device)
+    if device.type == "cuda" and cfg.selfplay.workers != 1:
+        raise ValueError("Use selfplay.workers=1 for single-process CUDA self-play")
+    print_notice(cfg, f"[Training] device={device}")
     cfg.model.action_size = action_size_for_side(cfg.model.board_side)
+    validation = drills(cfg, cfg.training.tactic_eval_positions, cfg.seed + 1) if cfg.training.tactic_eval_positions else []
     lr_decay_steps = resolve_lr_decay_steps(cfg)
     compute_learning_rate(
         cfg.training.learning_rate,
@@ -1019,6 +1041,12 @@ def run_training(cfg: ExperimentConfig, resume: str | None = None) -> None:
         ) = load_resume_state(Path(resume), cfg, device)
     else:
         candidate = build_model(cfg.model).to(device)
+        if cfg.training.tactic_steps > 0:
+            if validation:
+                print_notice(cfg, f"[Before warm start] {measure(candidate, cfg, validation, device)}")
+            warm_start(candidate, cfg, device)
+            if validation:
+                print_notice(cfg, f"[After warm start] {measure(candidate, cfg, validation, device)}")
         incumbent = clone_model(candidate, cfg, device)
         optimizer = optim.AdamW(candidate.parameters(), lr=cfg.training.learning_rate, weight_decay=cfg.training.weight_decay)
         replay = ReplayBuffer(cfg.selfplay.replay_window)
@@ -1092,6 +1120,7 @@ def run_training(cfg: ExperimentConfig, resume: str | None = None) -> None:
         )
 
     for iteration in range(start_iteration, cfg.selfplay.iterations + 1):
+        candidate.eval()
         iteration_komi = float(cfg.rules.komi)
         eval_plan = evaluation_plan(cfg, iteration)
         replay_summary = replay.summary()
@@ -1200,6 +1229,10 @@ def run_training(cfg: ExperimentConfig, resume: str | None = None) -> None:
             train_progress.close()
         training_duration = time.perf_counter() - training_started
         metrics = summarize_training_steps(training_step_metrics)
+        if validation:
+            tactical_metrics = measure(candidate, cfg, validation, device)
+            metrics.update(tactical_metrics)
+            print_notice(cfg, f"[Tactics] {tactical_metrics}")
 
         eval_wins = 0
         eval_losses = 0
@@ -1209,6 +1242,8 @@ def run_training(cfg: ExperimentConfig, resume: str | None = None) -> None:
         promoted = False
         eval_ran = False
         if eval_plan.run:
+            candidate.eval()
+            incumbent.eval()
             evaluation_started = time.perf_counter()
             evaluation_progress = make_progress_bar(cfg, f"eval:{eval_plan.mode}", eval_plan.games)
             evaluation = evaluate_candidate(
@@ -1218,6 +1253,7 @@ def run_training(cfg: ExperimentConfig, resume: str | None = None) -> None:
                 games_override=eval_plan.games,
                 simulations_override=eval_plan.simulations,
                 candidate_starts_black=(iteration % 2 == 1),
+                opening_seed=cfg.seed + iteration * 10000,
                 progress_callback=evaluation_progress.update if evaluation_progress is not None else None,
             )
             if evaluation_progress is not None:
@@ -1269,6 +1305,9 @@ def run_training(cfg: ExperimentConfig, resume: str | None = None) -> None:
                 "komi_adjustment_weighted_margin": komi_summary.weighted_margin,
                 "komi_adjustment_delta": komi_summary.delta,
                 "selfplay_workers": cfg.selfplay.workers,
+                "device": str(device),
+                "concurrent_games": cfg.selfplay.concurrent_games,
+                "positions_per_second": len(generated) / max(1e-6, selfplay_duration),
                 "buffer_size": len(replay),
                 "buffer_effective_size": replay_summary["buffer_effective_size"],
                 "buffer_avg_sample_weight": replay_summary["buffer_avg_sample_weight"],
@@ -1353,7 +1392,10 @@ def run_training(cfg: ExperimentConfig, resume: str | None = None) -> None:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Train a CPU-first TriLibGo policy-value model.")
+    parser = argparse.ArgumentParser(description="Train a TriLibGo policy-value model.")
+    parser.add_argument("--device", help="Override training.device (cpu, auto, cuda or cuda:N).")
+    parser.add_argument("--iterations", type=int, help="Total iterations including completed iterations.")
+    parser.add_argument("--output-dir", type=Path, help="Isolate outputs, e.g. on persistent storage.")
     parser.add_argument(
         "--config",
         type=Path,
@@ -1383,6 +1425,17 @@ def parse_args() -> argparse.Namespace:
 if __name__ == "__main__":
     args = parse_args()
     config = load_experiment_config(args.config)
+    if args.device:
+        config.training.device = args.device
+    if args.iterations is not None:
+        config.selfplay.iterations = args.iterations
     if args.board_side is not None:
         apply_board_side(config, args.board_side, rename_run=not args.no_board_side_rename)
+    if args.output_dir:
+        config.training.checkpoint_dir = args.output_dir / "checkpoints"
+        config.training.best_dir = args.output_dir / "best"
+        config.training.replay_dir = args.output_dir / "replay"
+        config.telemetry.selfplay_dir = args.output_dir / "selfplay"
+        config.telemetry.report_path = args.output_dir / "report.html"
+        config.export.onnx_path = args.output_dir / "model.onnx"
     run_training(config, args.resume.as_posix() if args.resume else None)

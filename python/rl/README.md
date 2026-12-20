@@ -1,13 +1,15 @@
 # TriLibGo RL Stack
 
-This directory contains the CPU-first research pipeline for TriLibGo:
+See [side-3 experiments](../../docs/honeycomb-training.md) for the graph model,
+batched self-play, CUDA configuration and paired win-rate measurements.
 
 - `config.py`: experiment and model configuration
 - `topology.py`, `game.py`: pure Python game environment used for self-play
 - `encoder.py`: shared state-to-plane encoding for policy/value learning
-- `model.py`: small residual CNN policy-value network
-- `model.py`: topology-aware graph residual policy-value network
-- `mcts.py`: PUCT MCTS for self-play and evaluation
+- `model.py`: residual CNN and honeycomb graph policy-value networks
+- `mcts.py`: batched PUCT and optional Gumbel root search
+- `arena.py`: paired evaluation against random and greedy opponents
+- `tactics.py`: local probes and optional policy warm start
 - `selfplay.py`: self-play game generation
 - `replay_buffer.py`: in-memory replay buffer
 - `train.py`: training loop and checkpointing

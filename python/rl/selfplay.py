@@ -12,8 +12,8 @@ from .config import ExperimentConfig
 from .encoder import action_size, encode_state, liberty_global_features, liberty_target_classes
 from .game import GameState, Move, Stone
 from .game_lifecycle import finalize_game, new_game_from_config
-from .mcts import MCTS
-from .model import PolicyValueNet, build_model
+from .mcts import MCTS, SearchTask
+from .model import build_model
 
 
 @dataclass
@@ -519,10 +519,18 @@ def generate_selfplay_game(
     exploration_scale: float = 1.0,
     iteration: int = 1,
 ) -> tuple[list[TrainingSample], SelfPlayGameTrace]:
-    komi = choose_komi(cfg)
+    return generate_concurrent_games(model, cfg, device, 1, exploration_scale, iteration)[0]
+
+
+def generate_concurrent_games(
+    model: torch.nn.Module,
+    cfg: ExperimentConfig,
+    device: torch.device,
+    count: int,
+    exploration_scale: float,
+    iteration: int,
+) -> list[tuple[list[TrainingSample], SelfPlayGameTrace]]:
     shaping_scale = curriculum_strength(cfg, iteration)
-    is_curriculum_sample = shaping_scale > 0.0
-    game = new_game_from_config(cfg, komi=komi)
     search = MCTS(
         model,
         cfg.mcts,
@@ -536,6 +544,13 @@ def generate_selfplay_game(
         if shaping_scale > 0.0
         else None,
     )
+    return search.run_tasks([_play_game(search, cfg, shaping_scale) for _ in range(count)])
+
+
+def _play_game(search: MCTS, cfg: ExperimentConfig, shaping_scale: float) -> SearchTask[tuple[list[TrainingSample], SelfPlayGameTrace]]:
+    komi = choose_komi(cfg)
+    is_curriculum_sample = shaping_scale > 0.0
+    game = new_game_from_config(cfg, komi=komi)
     trajectories: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]] = []
     trace_moves: list[SelfPlayMoveTrace] = []
     selected_move_stats: list[CurriculumMoveStats] = []
@@ -543,7 +558,7 @@ def generate_selfplay_game(
     for turn in range(cfg.selfplay.max_moves):
         if game.finished:
             break
-        search_result = search.run(game)
+        search_result = yield from search.search(game)
         policy = search_result.policy
         root_value = search_result.root_value
         root_score_margin = search_result.root_score
@@ -558,7 +573,9 @@ def generate_selfplay_game(
                 int(game.to_play),
             )
         )
-        action = sample_move_from_policy(policy, sampling_temperature(turn, cfg))
+        action = search_result.selected_action
+        if action is None:
+            action = sample_move_from_policy(policy, sampling_temperature(turn, cfg))
         move_stats = curriculum_move_stats(game, action, cfg, shaping_scale)
         if selected_move_stats:
             _backfill_next_move_capture_signal(

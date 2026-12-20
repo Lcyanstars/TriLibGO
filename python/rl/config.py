@@ -48,6 +48,8 @@ class MCTSConfig:
     consecutive_pass_min_score_margin: float = 0.0
     temperature_opening_moves: int = 12
     temperature: float = 1.0
+    gumbel_candidates: int = 0
+    gumbel_q_scale: float = 1.0
 
 
 @dataclass
@@ -63,6 +65,7 @@ class SelfPlayConfig:
     early_pass_extra_moves: int = 6
     short_game_turn_threshold: int = 20
     abnormal_sample_weight: float = 0.35
+    concurrent_games: int = 1
 
 
 @dataclass
@@ -174,6 +177,11 @@ class TrainingConfig:
     checkpoint_dir: Path = Path("artifacts/checkpoints")
     replay_dir: Path = Path("artifacts/replay")
     best_dir: Path = Path("artifacts/best")
+    device: str = "cpu"
+    tactic_steps: int = 0
+    tactic_positions: int = 2048
+    tactic_learning_rate: float = 0.002
+    tactic_eval_positions: int = 0
 
 
 @dataclass
@@ -187,6 +195,7 @@ class EvaluationConfig:
     full_games_every: int = 0
     full_games: int = 0
     full_simulations: int = 0
+    opening_moves: int = 0
 
 
 @dataclass

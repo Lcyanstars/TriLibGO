@@ -5,7 +5,7 @@
 Interior stones have three liberties instead of four, creating a faster, sharper
 capture dynamic. The project includes a **C++ game engine**, a **Qt desktop
 application** for human play and replay analysis, and a **PyTorch RL training
-pipeline** (AlphaZero-lite with PUCT MCTS) designed for CPU-only experimentation.
+pipeline** with CPU and single-GPU training, batched self-play and paired evaluation.
 
 ## Project Status
 
@@ -83,9 +83,9 @@ These APIs are intentionally independent of Qt so future local self-play, MCTS, 
 
 ## RL Research Stack
 
-The research pipeline lives under `python/rl` and is designed for CPU-first
-experimentation. See [python/rl/README.md](python/rl/README.md) for the subsystem
-overview.
+See [the side-3 experiments](docs/honeycomb-training.md) for CPU and CUDA runs,
+Colab setup, the PUCT and Gumbel comparison, and whole-game evaluation.
+The [RL overview](python/rl/README.md) covers the rest of the subsystem.
 
 ### Environment Setup
 

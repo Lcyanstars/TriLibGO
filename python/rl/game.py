@@ -9,6 +9,7 @@ for board simulation and terminal outcome generation.
 from __future__ import annotations
 
 from collections import deque
+from copy import copy
 from dataclasses import dataclass, field
 from enum import IntEnum
 
@@ -104,22 +105,12 @@ class GameState:
         self.hash_history = [self.compute_hash()]
 
     def copy(self) -> "GameState":
-        copied = GameState(self.config)
+        # Topology is read-only during play. Rebuilding it dominates tree search.
+        copied = copy(self)
         copied.board = self.board.copy()
-        copied.to_play = self.to_play
-        copied.consecutive_passes = self.consecutive_passes
         copied.move_history = self.move_history.copy()
         copied.board_history = [board.copy() for board in self.board_history]
         copied.hash_history = self.hash_history.copy()
-        copied.finished = self.finished
-        copied.result = self.result
-        copied.cleaned_dead_stones = self.cleaned_dead_stones
-        copied.cleanup_rule_resolved_groups = self.cleanup_rule_resolved_groups
-        copied.cleanup_local_search_resolved_groups = self.cleanup_local_search_resolved_groups
-        copied.cleanup_preserved_seki_groups = self.cleanup_preserved_seki_groups
-        copied.unresolved_dead_groups = self.unresolved_dead_groups
-        copied.end_reason = self.end_reason
-        copied.last_move_captures = self.last_move_captures
         copied.terminal_board_before_cleanup = self.terminal_board_before_cleanup.copy()
         return copied
 
@@ -170,17 +161,25 @@ class GameState:
             return True
         if move.index < 0 or move.index >= self.topology.vertex_count or self.board[move.index] != Stone.EMPTY:
             return False
-        test = self.copy()
+        # A free adjacent vertex rules out suicide. Immediate repetition
+        # requires removing the opponent's previous stone.
+        neighbors = self.topology.adjacency[move.index]
+        enemy = Stone.opposite(self.to_play)
+        if self.config.allow_suicide or any(self.board[v] == Stone.EMPTY for v in neighbors):
+            if len(self.hash_history) < 2 or not any(self.board[v] == enemy for v in neighbors):
+                return True
+            if self.move_history and not self.last_move_captures:
+                return True
+        # The trial only mutates the board and player, never the histories.
+        test = copy(self)
+        test.board = self.board.copy()
         test._apply_place(move.index)
         _, liberties = test.collect_group(move.index)
         if not self.config.allow_suicide and liberties == 0:
             return False
         if len(self.hash_history) >= 2:
-            original_to_play = test.to_play
             test.to_play = Stone.opposite(self.to_play)
-            repeats_simple_ko = test.compute_hash() == self.hash_history[-2]
-            test.to_play = original_to_play
-            if repeats_simple_ko:
+            if test.compute_hash() == self.hash_history[-2]:
                 return False
         return True
 

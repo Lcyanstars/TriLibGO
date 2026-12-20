@@ -10,12 +10,33 @@ from python.rl.game import GameConfig, GameState, Move, Stone
 from python.rl.model import build_model
 from python.rl.tensor_game import TensorGame
 from python.rl.tensor_search import TensorSearch
-from python.rl.tensor_train import decision_fn, verify_search
+from python.rl.tensor_train import arena, decision_fn, verify_search
 from python.tools.audit_endings import secure_floor, score_variants
 from python.tools.check_search_precision import sample_states, sweep_batches
 
 
 class TensorTests(unittest.TestCase):
+    @torch.no_grad()
+    def test_fp16_arena_uses_selfplay_weights_for_raw_and_search(self):
+        game = TensorGame(2, torch.device("cpu"))
+        model = build_model(ModelConfig(architecture="honeycomb", board_side=2,
+                                        channels=16, residual_blocks=1)).eval().half()
+        engine = TensorSearch(game, model)
+        seen = []
+        hook = model.stem.register_forward_hook(lambda _, inputs, output: seen.append(output.dtype))
+        self.addCleanup(hook.remove)
+        for search in (False, True):
+            seen.clear()
+            rows = arena(engine, engine.decide, 4, 6, search)
+            self.assertEqual(set(seen), {torch.float16})
+            self.assertEqual({r["inference_dtype"] for r in rows}, {"float16"})
+            self.assertEqual({r["search"] for r in rows}, {search})
+        f = game.features(game.new(1))
+        logits, value = engine.masked_policy_value(f)
+        self.assertEqual(logits.dtype, torch.float32)
+        self.assertEqual(value.dtype, torch.float32)
+        self.assertEqual(float(logits[0, game.n]), -1e9)
+
     def verify_games(self, device, sides=(2, 3, 4, 6)):
         rng = random.Random(137)
         for side in sides:

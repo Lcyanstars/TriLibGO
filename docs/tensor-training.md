@@ -10,7 +10,9 @@
 
 另有两种 12 手短局测试。选择 `compare`，固定 games 比较原版 FP32、Triton FP32 与 Triton FP16。选择 `limit`，用 PyTorch 从 256 盘逐档翻倍到 games 上限，遇到显存不足时二分。最大跑通盘数只针对短局。若未出现显存不足，测到的最大值只是下界。
 
-按 PyTorch 保留显存峰值加上完整回放窗口及下一批轨迹估算训练开销，预留至少 20% 可用显存。估算可能重复计算部分轨迹，也未实测完整优化器开销。只有勾选 train_after_benchmark 才从零训练。默认并行测试沿用 FP16 推理和 FP32 更新，从余量足够的档位中选择达到最快速度 95% 的最小档位。对照测试选择最快且余量足够的 FP32 配置。结果包中 summary.json 保存设备与档位，benchmark.json 保存逐轮数据与精度对照，failures.json 保存失败日志，timing.json 保存耗时。
+按 PyTorch 保留显存峰值加上完整回放窗口及下一批轨迹估算训练开销，预留至少 20% 可用显存。估算可能重复计算部分轨迹，也未实测完整优化器开销。只有勾选 train_after_benchmark 才从零训练。所有模式都从余量足够的 FP16 档位中选择达到最快速度 95% 的最小档位。没有成功的 FP16 档位就跳过训练。结果包中 summary.json 保存设备与档位，benchmark.json 保存逐轮数据与精度对照，failures.json 保存失败日志，timing.json 保存耗时。
+
+自对弈、裸策略对战和带搜索对战共用同一份推理权重。每轮训练后从 FP32 主模型原地刷新 FP16 权重，保证 CUDA Graph 使用更新后的参数。合法性掩码、概率、搜索统计、优化器更新和存档保持 FP32。对战关闭探索噪声，arena.json 的 inference_dtype 记录实际网络精度。CUDA 的 torch 和 triton 后端默认开启 FP16，CPU 默认 FP32。可用 `--fp16-search` 或 `--no-fp16-search` 手动指定。reference 后端和精度校验中的基准模型固定 FP32。
 
 用训练存档复查精度可运行 `python -m python.tools.check_search_precision <训练结果.zip> --output artifacts/tensor/precision.json`。该命令用最后一轮保存的权重，在最后一轮轨迹上重新搜索。默认在 CPU 运行，使用 PyTorch 搜索实现，支持 `--device cuda` 和 `--simulations 64`。
 

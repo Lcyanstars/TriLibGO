@@ -35,6 +35,7 @@ class TensorColabTests(unittest.TestCase):
 
     def test_probe_fallback_selection_and_archive(self):
         def launch(cmd, **kwargs):
+            self.assertIn("--fp16-search", cmd)
             folder = Path(cmd[cmd.index("--output") + 1])
             count = int(cmd[cmd.index("--games") + 1])
             process = MagicMock()
@@ -81,17 +82,21 @@ class TensorColabTests(unittest.TestCase):
                 exec(self.cells["benchmark"], self.ns)
             self.assertEqual(popen.call_count, 1)
 
-    def test_compare_excludes_half_from_training_and_preserves_evidence(self):
-        self.ns.update(mode="compare", games=512, simulations=64, train_after_benchmark=False)
+    def test_compare_keeps_fp32_controls_and_trains_with_half(self):
+        self.ns.update(mode="compare", games=512, simulations=64, train_after_benchmark=True)
+        commands = []
 
         def launch(cmd, **kwargs):
+            commands.append(cmd)
             folder = Path(cmd[cmd.index("--output") + 1])
             backend = cmd[cmd.index("--search-backend") + 1]
-            rate = 300 if "--fp16-search" in cmd else 200 if backend == "triton" else 100
-            row = dict(peak_reserved_mb=150, peak_allocated_mb=100, budget_mb=1000, full_window_mb=90)
+            rate = 150 if "--fp16-search" in cmd else 200 if backend == "triton" else 100
+            row = dict(peak_reserved_mb=150, peak_allocated_mb=100, budget_mb=1000, full_window_mb=90,
+                       selfplay_seconds=2, training_seconds=1, moves=80)
             (folder / "metrics.jsonl").write_text("\n".join(
                 json.dumps(dict(row, positions_per_second=v)) for v in (0, rate + 1, rate, rate - 1)))
             (folder / "validation.json").write_text(json.dumps(dict(action_agreement=1)))
+            (folder / "arena.json").write_text("[]")
             process = MagicMock()
             process.__enter__.return_value = process
             process.stdout = []
@@ -102,8 +107,11 @@ class TensorColabTests(unittest.TestCase):
             exec(self.cells["benchmark"], self.ns)
             exec(self.cells["train"], self.ns)
         self.assertEqual(self.ns["train_backend"], "triton")
-        self.assertEqual(self.ns["fastest"]["label"], "triton FP16")
-        self.assertEqual([row["speedup"] for row in self.ns["results"]], [1, 2, 3])
+        self.assertEqual(self.ns["fastest"]["label"], "triton FP32")
+        self.assertEqual([row["speedup"] for row in self.ns["results"]], [1, 2, 1.5])
+        self.assertEqual(["--fp16-search" in cmd for cmd in commands], [False, False, True, True])
+        self.assertTrue(all("--no-fp16-search" in cmd for cmd in commands[:2]))
+        self.assertIn("--evaluate", commands[-1])
         self.assertEqual(self.ns["selected_games"], 512)
 
     def test_parallel_sweep_tests_only_requested_sizes_and_keeps_failures(self):

@@ -45,14 +45,19 @@ class TensorSearch:
         self.q_scale = q_scale
         self.c_puct = c_puct
 
-    def _prior(self, f: Features) -> tuple[Tensor, Tensor]:
+    def masked_policy_value(self, f: Features) -> tuple[Tensor, Tensor]:
+        """Shared inference and legal mask for raw play and tree search."""
         if self.inference is None:
             out = self.model(f.planes, f.globals)
             logits, value = out.policy_logits, out.value
         else:
             logits, value = self.inference(f.planes, f.globals)
         # Keep masking, probabilities and tree statistics in FP32.
-        return logits.float().masked_fill(~f.legal, -1e9).log_softmax(-1), value.float()
+        return logits.float().masked_fill(~f.legal, -1e9), value.float()
+
+    def _prior(self, f: Features) -> tuple[Tensor, Tensor]:
+        logits, value = self.masked_policy_value(f)
+        return logits.log_softmax(-1), value
 
     def evaluate(self, state: Tensor) -> tuple[Tensor, Tensor, Tensor]:
         f = self.game.features(state)

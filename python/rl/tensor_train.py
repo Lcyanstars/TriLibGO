@@ -126,8 +126,10 @@ def learn(game, model, optimizer, replay, steps, batch_size):
 
 
 @torch.no_grad()
-def arena(game, model, decide, batch, horizon, search):
+def arena(engine, decide, batch, horizon, search):
     """Identical four-ply openings for each color and opponent within a quartet."""
+    game = engine.game
+    dtype = str(next(engine.model.parameters()).dtype).removeprefix("torch.")
     if batch % 4:
         raise ValueError("Use a multiple of four games for paired evaluation")
     rng = torch.Generator(device=game.device).manual_seed(90001)
@@ -147,8 +149,8 @@ def arena(game, model, decide, batch, horizon, search):
             if search:
                 predicted = decide(state, zeros).action
             else:
-                logits = model(f.planes, f.globals).policy_logits
-                predicted = logits.masked_fill(~f.legal, -1e9).argmax(1)
+                logits, _ = engine.masked_policy_value(f)
+                predicted = logits.argmax(1)
             action = torch.where(state[:, -4] == player, predicted, opponent)
         state = game.step(state, action, f.liberties)
     margin = (game.ownership(state).sum(1) - game.komi) * player
@@ -156,7 +158,8 @@ def arena(game, model, decide, batch, horizon, search):
     safe = game.secure_points(state)
     known = finished | ((safe == 1).sum(1)*2 > game.n + game.komi) | (
         (safe == -1).sum(1)*2 > game.n - game.komi)
-    return [dict(opponent=name, search=search, games=batch//2, board_wins=int(((margin > 0) & mask).sum()),
+    return [dict(opponent=name, search=search, inference_dtype=dtype,
+                 games=batch//2, board_wins=int(((margin > 0) & mask).sum()),
                  decisive_wins=int(((margin > 0) & known & mask).sum()),
                  unresolved=int((~known & mask).sum()), double_pass=int((finished & mask).sum()))
             for name, mask in (("random", ~greedy), ("greedy", greedy))]
@@ -239,8 +242,10 @@ def run(args):
                       action_size=action_size_for_side(args.side))
     model = build_model(cfg).to(device).eval()
     optimizer = None if args.throughput else torch.optim.AdamW(model.parameters(), lr=3e-4, weight_decay=1e-4)
-    if args.fp16_search and (device.type != "cuda" or args.search_backend == "reference"):
-        raise ValueError("FP16 inference requires CUDA and the torch or triton search backend")
+    if args.fp16_search is None:
+        args.fp16_search = device.type == "cuda" and args.search_backend != "reference"
+    if args.fp16_search and args.search_backend == "reference":
+        raise ValueError("The reference backend is the FP32 control")
     inference = deepcopy(model).half().requires_grad_(False) if args.fp16_search else model
     search = TensorSearch(game, inference, args.simulations, backend=args.search_backend)
     directory = args.output
@@ -322,7 +327,7 @@ def run(args):
         model.eval()
         results = []
         for search_enabled in (False, True):
-            results.extend(arena(game, model, decide, args.games, horizon, search_enabled))
+            results.extend(arena(search, decide, args.games, horizon, search_enabled))
         print(json.dumps(results), flush=True)
         (directory / "arena.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
 
@@ -344,7 +349,8 @@ def arguments():
     parser.add_argument("--evaluate", action="store_true", help="Paired raw and search games after training")
     parser.add_argument("--eager", action="store_true", help="Skip CUDA graph capture.")
     parser.add_argument("--search-backend", choices=("reference", "torch", "triton"), default="torch")
-    parser.add_argument("--fp16-search", action="store_true", help="Use FP16 inference with an FP32 learner.")
+    parser.add_argument("--fp16-search", action=argparse.BooleanOptionalAction,
+                        help="FP16 self-play and evaluation, default on CUDA except the FP32 reference.")
     parser.add_argument("--verify-search", action="store_true", help="Compare with eager FP32 before timing.")
     parser.add_argument("--throughput", action="store_true", help="Freeze weights and time only self-play.")
     return parser.parse_args()

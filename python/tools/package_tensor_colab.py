@@ -23,7 +23,7 @@ def build(root: Path):
 
 选择 GPU 后点「全部运行」。默认 parallel 模式只测 256、512、1024 盘。固定相同初始权重，Triton FP16 推理，边长 3，每手 64 次模拟，每盘上限 108 手。每档独立运行 4 轮，跳过第一轮，取后三轮有效手速中位数。编译、校验和参数更新不计入吞吐。
 
-结束后自动下载结果。最后一轮抽取每盘开局、中段和最后有效手，分别比较有无探索噪声时与 FP32 的差异。默认不启动训练。勾选 train_after_benchmark 才会用推荐盘数从零训练。compare 模式对比三种搜索实现，limit 模式探测显存上限。games 只用于这两种模式。
+结束后自动下载结果。最后一轮抽取每盘开局、中段和最后有效手，分别比较有无探索噪声时与 FP32 的差异。默认不启动训练。勾选 train_after_benchmark 才会用推荐盘数从零训练。自对弈、裸策略对战和带搜索对战共用 FP16 推理权重，训练参数更新保持 FP32。compare 模式保留 FP32 对照，limit 模式探测显存上限。games 只用于这两种模式。
 """, True)
     add("settings", '''
 #@title 1 · 参数与设备
@@ -66,14 +66,13 @@ def write_source(name, content):
 def train_steps(count):
     return max(8, round(count * 6 * side**2 / 108))
 
-def experiment(folder, count, rounds, horizon=None, graph=True, backend="torch", half=False,
+def experiment(folder, count, rounds, horizon=None, graph=True, backend="torch", half=True,
                verify=False, throughput=False):
     cmd = [sys.executable, "-u", "-m", "python.rl.tensor_train", "--device", device,
            "--side", str(side), "--komi", str(komi), "--games", str(count),
            "--iterations", str(rounds), "--simulations", str(simulations),
            "--search-backend", backend, "--output", folder]
-    if half:
-        cmd.append("--fp16-search")
+    cmd.append("--fp16-search" if half else "--no-fp16-search")
     if verify:
         cmd.append("--verify-search")
     if throughput:
@@ -132,7 +131,7 @@ def scan(graph):
             r = dict(metrics[-1])
             r["positions_per_second"] = statistics.median(rates)
             projected = r["peak_reserved_mb"] + r["full_window_mb"]
-            results.append(dict(games=count, graph=graph, projected_mb=projected,
+            results.append(dict(games=count, graph=graph, backend="torch", half=True, projected_mb=projected,
                                 samples=rates, rounds=metrics, **r))
             print(f"{count} 盘，{r['positions_per_second']:.1f} 局面/秒，"
                   f"峰值分配 {r['peak_allocated_mb']:.0f} MiB，预留 {r['peak_reserved_mb']:.0f} MiB")
@@ -201,7 +200,7 @@ else:
     maximum, failed_at = None, None
 probe_seconds = time.perf_counter() - probe_start
 fastest = max(results, key=lambda r: r["positions_per_second"], default=None)
-safe = [r for r in results if (parallel or not r.get("half")) and r["projected_mb"] <= 0.8 * r["budget_mb"]]
+safe = [r for r in results if r["half"] and r["projected_mb"] <= 0.8 * r["budget_mb"]]
 best = max((r["positions_per_second"] for r in safe), default=0)
 selected_games = min((r["games"] for r in safe if r["positions_per_second"] >= 0.95 * best), default=None)
 print(f"测速耗时 {probe_seconds:.1f} 秒。")
@@ -209,13 +208,13 @@ if scan_limit:
     print(f"最大跑通 {maximum} 盘。", f"{failed_at} 盘显存不足。" if failed_at else "已达测试上限。")
 elif safe:
     train_backend = max(safe, key=lambda r: r["positions_per_second"])["backend"]
-    print("建议训练配置", train_backend, "FP16 推理" if parallel else "FP32")
+    print("建议训练配置", train_backend, "FP16 推理")
 if fastest:
     print(f"最快 {fastest.get('label', '')} {fastest['games']} 盘，{fastest['positions_per_second']:.1f} 手/秒。")
 if selected_games:
     print("预留回放空间后，达到最高安全吞吐 95% 的最小并行盘数", selected_games)
 else:
-    print("没有可推荐的档位，请查看失败日志或显存余量。")
+    print("没有可推荐的 FP16 档位，跳过训练。请查看失败日志或显存余量。")
 ''')
     add("train", '''
 #@title 4 · 保存测试数据，按需从零训练
@@ -225,13 +224,13 @@ output = Path(tempfile.mkdtemp(prefix="run_", dir=work))
 summary = dict(gpu=torch.cuda.get_device_name(0), torch=torch.__version__, cuda=torch.version.cuda,
                side=side, komi=komi, simulations=simulations, probe_plies=probe_plies, graph=use_graph,
                scan_limit=scan_limit, train_backend=train_backend, fastest_label=fastest.get("label") if fastest else None,
-               mode=mode, frozen_weights=parallel, train_fp16=parallel, seed=37,
+               mode=mode, frozen_weights=parallel, train_fp16=True, seed=37,
                ceiling=None if parallel else games, maximum=maximum, failed_at=failed_at, recommended=selected_games,
                fastest=fastest["games"] if fastest else None)
 (output / "summary.json").write_text(json.dumps(summary, indent=2))
 timing = dict(benchmark_seconds=probe_seconds)
 if train_after_benchmark and selected_games:
-    rows = experiment(output, selected_games, iterations, graph=use_graph, backend=train_backend, half=parallel)
+    rows = experiment(output, selected_games, iterations, graph=use_graph, backend=train_backend, half=True)
     timing.update(json.loads((output / "timing.json").read_text()),
                   selfplay_seconds=sum(r["selfplay_seconds"] for r in rows),
                   training_seconds=sum(r["training_seconds"] for r in rows))
@@ -239,7 +238,7 @@ if train_after_benchmark and selected_games:
           f"其中自对弈 {timing['selfplay_seconds']:.1f} 秒，参数更新 {timing['training_seconds']:.1f} 秒。")
     print("有效局面", sum(r["moves"] for r in rows))
     for r in json.loads((output / "arena.json").read_text()):
-        print("搜索" if r["search"] else "裸策略", r["opponent"], "总盘数", r["games"],
+        print("搜索" if r["search"] else "裸策略", r["inference_dtype"], r["opponent"], "总盘数", r["games"],
               "盘面胜", r["board_wins"], "确认胜", r["decisive_wins"], "未定", r["unresolved"])
 (output / "timing.json").write_text(json.dumps(timing, indent=2))
 ''')

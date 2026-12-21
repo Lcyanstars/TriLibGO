@@ -363,18 +363,168 @@ files.download(shutil.make_archive(str(work / f"TriLibGo_tensor_s{side}_{output.
                 kernelspec=dict(name="python3", display_name="Python 3")), cells=cells)
 
 
+def build_side5(root: Path):
+    """One training notebook. Reuse the same embedded trainer as the side-three notebook."""
+    notebook = build(root)
+    sources = [c for c in notebook["cells"] if c["id"].startswith("source-")]
+    cells = notebook["cells"] = []
+
+    def add(name, text, markdown=False):
+        cell = dict(id=name, metadata={}, source=text.strip().splitlines(keepends=True))
+        if markdown:
+            cell.update(cell_type="markdown")
+        else:
+            ast.parse(text)
+            cell.update(cell_type="code", execution_count=None, outputs=[])
+        cells.append(cell)
+
+    add("intro", """
+# 三气围棋 · 边长 5
+
+选择 GPU 运行时后点「全部运行」。默认从零训练至第 360 轮，128 盘并行，150 个落点，每盘上限 300 手。96 通道、10 个残差块，每手 128 次模拟，根节点最多 16 个候选。FP16 搜索，FP32 更新。初始黑贴白 5.5 目，只有正常组参与动态贴目。
+
+| 轮次 | 正常开局 | 加倍探索 | 均匀随机 |
+|---|---|---|---|
+| 1–120 | 25% | 25% 前 8 手 | 50% 前 4 手 |
+| 121–240 | 50% | 25% 前 6 手 | 25% 前 2 手 |
+| 241 起 | 62.5% | 25% 前 4 手 | 12.5% 前 2 手 |
+
+强制随机的手数不计算任何训练损失。每轮记录三组胜负、整体未定局、策略 KL、胜负均方误差与显存峰值。最后按末轮贴目换色评测。
+
+**长任务建议启用 Drive 备份。** 默认只存当前运行时，运行时被回收会丢失临时文件。勾选 save_to_drive 后每 10 轮更新一次独立存档。要分段跑，可将 stop_round 设为 60，下一次选择上传存档或完整结果包并调高 stop_round。开局、学习率按全程 360 轮计算。恢复权重、优化器和贴目，重新积累回放池。最终结果包仅含本段棋谱和评测。
+""", True)
+    add("settings", """
+#@title 1 · 设备与训练设置
+games = 128 #@param [64, 128, 256] {type:"raw"}
+stop_round = 360 #@param {type:"integer"}
+save_to_drive = False #@param {type:"boolean"}
+resume = "从零训练" #@param ["从零训练", "上传 ZIP", "指定 ZIP 路径"]
+resume_path = "" #@param {type:"string"}
+cuda_graph = True #@param {type:"boolean"}
+
+import json, shutil, subprocess, sys, tempfile, time
+from pathlib import Path
+from zipfile import ZipFile
+from google.colab import files
+import torch
+if not torch.cuda.is_available():
+    raise RuntimeError("请切换到 GPU 运行时。")
+work = Path(tempfile.mkdtemp(prefix="s5_", dir="/content"))
+backup = work
+if save_to_drive or (resume == "指定 ZIP 路径" and resume_path.startswith("/content/drive/")):
+    from google.colab import drive
+    drive.mount("/content/drive")
+if save_to_drive:
+    backup = Path("/content/drive/MyDrive/TriLibGo") / work.name
+    backup.mkdir(exist_ok=True, parents=True)
+checkpoint = backup / "latest.zip"
+previous, offset = None, 0
+if resume == "上传 ZIP":
+    uploaded = files.upload()
+    if len(uploaded) != 1:
+        raise ValueError("请选择一个边长 5 训练 ZIP。")
+    previous = work / "previous.zip"
+    previous.write_bytes(next(iter(uploaded.values())))
+    del uploaded
+elif resume == "指定 ZIP 路径":
+    previous = Path(resume_path).expanduser().resolve()
+    if not previous.is_file():
+        raise ValueError("请指定边长 5 存档 ZIP 的文件路径。")
+if previous:
+    with ZipFile(previous) as z:
+        cfg = json.loads(z.read("settings.json"))
+        offset = cfg["iterations"]
+        if (cfg["side"], cfg["blocks"], cfg["model"]["channels"]) != (5, 10, 96):
+            raise ValueError("请使用此版本边长 5 的存档。")
+if stop_round <= offset or (offset == 0 and stop_round < 2):
+    raise ValueError("请将 stop_round 设为大于已有轮数的目标轮次，从零训练至少两轮。")
+print(torch.cuda.get_device_name(0), torch.__version__)
+print(f"训练第 {offset+1} 到 {stop_round} 轮，共 {(stop_round-offset)*games:,} 盘。")
+print("滚动存档", checkpoint)
+def write_source(name, content):
+    p = work / name
+    p.parent.mkdir(exist_ok=True, parents=True)
+    p.write_text(content, encoding="utf-8")
+""")
+    cells.extend(sources)
+    add("train", r'''
+#@title 3 · 训练与同预算评测
+output = Path(tempfile.mkdtemp(prefix="run_", dir=work))
+cmd = [sys.executable, "-u", "-m", "python.rl.tensor_train", "--device", "cuda",
+       "--baseline", "--side", "5", "--search-backend", "triton", "--verify-search",
+       "--fp16-search", "--games", str(games), "--iterations", str(stop_round-offset),
+       "--checkpoint", str(checkpoint), "--output", str(output)]
+if previous:
+    cmd.extend(["--continue-from", str(previous)])
+if not cuda_graph:
+    cmd.append("--eager")
+
+def pct(v):
+    return "暂无" if v is None else f"{v:.1%}"
+
+start = time.perf_counter()
+times = []
+with (output / "run.log").open("w", encoding="utf-8") as log, subprocess.Popen(
+        cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace") as proc:
+    try:
+        for line in proc.stdout:
+            log.write(line)
+            log.flush()
+            if not line.startswith('{"iteration":'):
+                print(line, end="", flush=True)
+                continue
+            m = json.loads(line)
+            i = m["iteration"]
+            times.append(m["training_seconds"] + m["selfplay_seconds"])
+            eta = sum(times[-5:]) / len(times[-5:]) * (stop_round-i) / 3600
+            groups = m["opening_colors"]
+            rates = "  ".join(f"{label} {groups[key]['games']} 盘 黑 {pct(groups[key]['black_win_rate'])} 白 {pct(groups[key]['white_win_rate'])}"
+                              for label, key in zip(("正常", "探索", "随机"), ("normal", "explore", "random")))
+            mse = m["value_mse"]
+            print(f"第 {i}/{stop_round} 轮  贴目 {m['komi']:g} → {m['next_komi']:g}  {rates}  未定 {m['unresolved_caps']}\n"
+                  f"损失 {m['loss']:.3f}  策略 KL {m['policy_kl']:.3f}  胜负 MSE {round(mse, 3) if mse is not None else '暂无'}  "
+                  f"{m['positions_per_second']:.1f} 手/秒  分配/预留峰值 {m['peak_allocated_mb']:.0f}/{m['peak_reserved_mb']:.0f} MiB  "
+                  f"预计剩余训练 {eta:.2f} 小时（不含评测）", flush=True)
+    except BaseException:
+        proc.terminate()
+        raise
+    if proc.wait():
+        raise RuntimeError(f"训练进程退出，见上方日志。最近存档路径为 {checkpoint if checkpoint.exists() else '尚未生成'}。")
+elapsed = time.perf_counter() - start
+(output / "timing.json").write_text(json.dumps(dict(process_seconds=elapsed)))
+for label, r in json.loads((output / "matches.json").read_text()).items():
+    print(f"{label}  第 {r['candidate_round']} 轮对第 {r['anchor_round']} 轮，贴目 {r['komi']:g}，"
+          f"胜 {r['wins']}，负 {r['losses']}，未定 {r['unresolved']}，"
+          f"执黑胜率 {pct(r['as_black']['win_rate'])}，执白胜率 {pct(r['as_white']['win_rate'])}")
+print(f"训练与评测共 {elapsed / 60:.1f} 分钟")
+''')
+    add("download", """
+#@title 4 · 下载本段完整结果
+archive = shutil.make_archive(str(work / f"TriLibGo_tensor_s5_{offset+1}_{stop_round}_{output.name}"), "zip", output)
+if save_to_drive:
+    shutil.copy2(archive, backup)
+files.download(archive)
+""")
+    return notebook
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--continue-from", type=Path, help="Embed the final checkpoint from a baseline ZIP")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
-    notebook = json.dumps(build(root, args.continue_from), ensure_ascii=False, indent=1) + "\n"
     targets = [root / "python/rl/TriLibGo_Tensor.ipynb", root / "artifacts/colab/TriLibGo_Tensor.ipynb"]
     if args.continue_from:
         with ZipFile(args.continue_from) as z:
             offset = int(json.loads(z.read("settings.json"))["iterations"])
         targets = [root / f"artifacts/colab/TriLibGo_Continue_{offset}.ipynb"]
-    for target in targets:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(notebook, encoding="utf-8")
-        print(target)
+    outputs = [(build(root, args.continue_from), targets)]
+    if not args.continue_from:
+        outputs.append((build_side5(root), [root / "python/rl/TriLibGo_Side5.ipynb",
+                                            root / "artifacts/colab/TriLibGo_Side5.ipynb"]))
+    for notebook, paths in outputs:
+        for target in paths:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(notebook, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+            print(target)

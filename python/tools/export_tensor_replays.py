@@ -82,10 +82,11 @@ def export(archive, output, rounds=None):
                 raise ValueError(f"{key} outcomes differ from archive")
             if not players and cfg.get("mixed_openings"):
                 start = 0
+                counts = info.get("opening_games") or cfg["opening_games"]
                 for name in ("normal", "explore", "random"):
-                    stop = start + cfg["opening_games"][name]
+                    stop = start + counts[name]
                     for row in rows[start:stop]:
-                        row.update(opening=name, opening_plies=2 if name == "random" else 0)
+                        row.update(opening=name, opening_plies=info.get("random_plies", 2) if name == "random" else 0)
                         row["source"] += f" {name}"
                     start = stop
                 if start != len(rows):

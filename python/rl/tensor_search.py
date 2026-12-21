@@ -39,9 +39,19 @@ class TensorSearch:
 
     def __init__(self, game: TensorGame, model: nn.Module, simulations: int = 16,
                  q_scale: float = 3.0, c_puct: float = 1.5, backend: str = "torch",
-                 rescale_q: bool = False):
+                 rescale_q: bool = False, root_candidates: int = 8):
         if simulations < 16 or simulations % 16:
             raise ValueError("simulations must be a positive multiple of 16")
+        # Each pair is (surviving roots, additional visits per root).
+        # Preserve the original 8-way allocation and give 16-way stages equal budgets.
+        if root_candidates == 8:
+            unit = simulations // 16
+            self.stages = ((8, unit), (4, unit), (2, 2 * unit))
+        elif root_candidates == 16 and simulations % 64 == 0:
+            self.stages = tuple((width, simulations // (4 * width)) for width in (16, 8, 4, 2))
+        else:
+            raise ValueError("Use 8 roots, or 16 roots with a multiple of 64 simulations")
+        self.root_candidates = root_candidates
         if backend not in ("reference", "torch", "triton"):
             raise ValueError(f"Unknown search backend: {backend}")
         self.cpu_shortcuts = backend == "torch" and game.device.type == "cpu"
@@ -56,7 +66,6 @@ class TensorSearch:
         self.game = game
         self.model = model
         self.inference = getattr(model, "policy_value", None) if backend != "reference" else None
-        self.repeats = simulations // 16
         self.q_scale = q_scale
         self.c_puct = c_puct
         self.rescale_q = rescale_q
@@ -122,16 +131,17 @@ class TensorSearch:
         ranking = logp + noise
         batch, actions = logp.shape
         device = state.device
-        candidates = ranking.topk(8, dim=1).indices
+        roots = self.root_candidates
+        candidates = ranking.topk(roots, dim=1).indices
         valid = f.legal.gather(1, candidates)
-        # Late boards can have fewer than eight actions. Pad and ignore
+        # Late boards can have fewer legal actions than candidates. Pad and ignore
         # invalid branches, never simulate a placement on an occupied point.
         safe = torch.where(valid, candidates, candidates[:, :1])
-        first = game.step(state.repeat_interleave(8, 0), safe.flatten(),
-                          f.liberties.repeat_interleave(8, 0))
+        first = game.step(state.repeat_interleave(roots, 0), safe.flatten(),
+                          f.liberties.repeat_interleave(roots, 0))
         prior, value, liberties = self.evaluate(first)
-        slots = 4 * self.repeats
-        size = batch * 8
+        slots = sum(count for _, count in self.stages)
+        size = batch * roots
         states = first.new_zeros(size, slots, first.shape[-1])
         libs = first.new_zeros(size, slots, game.n)
         probs = prior.new_zeros(size, slots, actions)
@@ -145,8 +155,8 @@ class TensorSearch:
         ancestry[:, 0, 0].fill_(1)
         all_q, all_visits = torch.zeros_like(logp), torch.zeros_like(logp)
         slot = 1
-        for stage, width in enumerate((8, 4, 2)):
-            sweeps = self.repeats * (2 if width == 2 else 1) - int(stage == 0)
+        for stage, (width, visits_per_root) in enumerate(self.stages):
+            sweeps = visits_per_root - int(stage == 0)
             row = torch.arange(batch * width, device=device)
             for _ in range(sweeps):
                 # Select a leaf in each tree, using child values from the

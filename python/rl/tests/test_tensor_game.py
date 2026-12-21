@@ -37,7 +37,7 @@ class TensorTests(unittest.TestCase):
         self.assertEqual(value.dtype, torch.float32)
         self.assertEqual(float(logits[0, game.n]), -1e9)
 
-    def verify_games(self, device, sides=(2, 3, 4, 6)):
+    def verify_games(self, device, sides=(2, 3, 4, 5, 6)):
         rng = random.Random(137)
         for side in sides:
             env = TensorGame(side, device)
@@ -110,11 +110,11 @@ class TensorTests(unittest.TestCase):
         except ImportError:
             self.skipTest("Triton unavailable")
         torch.manual_seed(37)
-        for side in (3, 4):
+        for side in (3, 4, 5):
             game = TensorGame(side, torch.device("cuda"))
             model = build_model(ModelConfig(architecture="honeycomb", board_side=side,
                                             channels=64, residual_blocks=4)).cuda().eval()
-            search = TensorSearch(game, model, 64, backend="triton")
+            search = TensorSearch(game, model, 64, backend="triton", root_candidates=16 if side == 5 else 8)
             decide = decision_fn(search, 16, True)
             result = verify_search(search, model, decide, 16, 64, False)
             self.assertEqual(result["action_agreement"], 1)

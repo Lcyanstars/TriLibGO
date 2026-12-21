@@ -27,7 +27,8 @@ def mirror(archive, output, komis, openings=6, seed=73019, iteration=None):
     rows = []
     for komi in komis:
         game = TensorGame(cfg["side"], torch.device("cpu"), komi, liberty_planes=cfg["liberty_planes"])
-        search = TensorSearch(game, model, cfg["simulations"], rescale_q=cfg["baseline"])
+        search = TensorSearch(game, model, cfg["simulations"], rescale_q=cfg["baseline"],
+                              root_candidates=cfg.get("root_candidates", 8))
         rng = torch.Generator().manual_seed(seed)
         state = game.new(openings)
         zero = torch.zeros(openings, game.n + 1)

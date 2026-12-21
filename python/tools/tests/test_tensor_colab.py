@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 from zipfile import ZipFile
 
-from python.tools.package_tensor_colab import build
+from python.tools.package_tensor_colab import build, build_side5
 
 
 class TensorColabTests(unittest.TestCase):
@@ -34,6 +34,47 @@ class TensorColabTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[3]
         notebook = json.loads((root / "python/rl/TriLibGo_Tensor.ipynb").read_text(encoding="utf-8"))
         self.assertEqual(notebook, build(root), "Run python python/tools/package_tensor_colab.py")
+
+    def test_side5_standalone_notebook(self):
+        root = Path(__file__).resolve().parents[3]
+        notebook = json.loads((root / "python/rl/TriLibGo_Side5.ipynb").read_text(encoding="utf-8"))
+        self.assertEqual(notebook, build_side5(root))
+        cells = {c["id"]: "".join(c["source"]) for c in notebook["cells"]}
+        self.assertIn("边长 5", cells["intro"])
+        work = self.ns["work"]
+        ns = {}
+        colab = MagicMock()
+        with patch.dict(sys.modules, {"google.colab": colab, "torch": self.ns["torch"]}), \
+                patch.object(tempfile, "mkdtemp", return_value=str(work)), redirect_stdout(io.StringIO()):
+            exec(cells["settings"], ns)
+            for name, cell in cells.items():
+                if name.startswith("source-"):
+                    exec(cell, ns)
+        self.assertEqual((work / "python/rl/tensor_train.py").read_text(encoding="utf-8"),
+                         (root / "python/rl/tensor_train.py").read_text(encoding="utf-8"))
+        with patch.object(subprocess, "Popen") as popen, redirect_stdout(io.StringIO()):
+            def launch(cmd, **kwargs):
+                output = Path(cmd[cmd.index("--output") + 1])
+                (output / "matches.json").write_text("{}")
+                return popen.return_value
+
+            popen.side_effect = launch
+            proc = popen.return_value.__enter__.return_value
+            proc.wait.return_value = 0
+            colors = dict(games=32, black_win_rate=None, white_win_rate=None)
+            proc.stdout = [json.dumps(dict(iteration=1, training_seconds=1, selfplay_seconds=5,
+                                           opening_colors=dict.fromkeys(("normal", "explore", "random"), colors),
+                                           komi=5.5, next_komi=5.5, unresolved_caps=128, value_mse=None,
+                                           loss=5.5, policy_kl=0.1, positions_per_second=300,
+                                           peak_allocated_mb=400, peak_reserved_mb=500))]
+            exec(cells["train"], ns)
+            cmd = popen.call_args.args[0]
+            self.assertEqual([cmd[cmd.index(k) + 1] for k in ("--side", "--games", "--iterations")],
+                             ["5", "128", "360"])
+            self.assertIn("--fp16-search", cmd)
+            self.assertNotIn("--continue-from", cmd)
+            exec(cells["download"], ns)
+            colab.files.download.assert_called_once()
 
     def test_embedded_continuation_keeps_only_the_last_checkpoint(self):
         root = Path(__file__).resolve().parents[3]

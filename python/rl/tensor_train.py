@@ -69,19 +69,38 @@ def decision_fn(search, batch, capture):
     return replay
 
 
-def opening_groups(batch, mixed):
+class OpeningPlan(NamedTuple):
+    random_fraction: float = 0.5
+    random_plies: int = 2
+    explore_plies: int = 4
+
+
+def opening_plan(iteration, curriculum_rounds):
+    """Absolute round numbers keep the opening mix stable across restarts."""
+    if not curriculum_rounds:
+        return OpeningPlan()
+    if 3 * iteration <= curriculum_rounds:
+        return OpeningPlan(0.5, 4, 8)
+    if 3 * iteration <= 2 * curriculum_rounds:
+        return OpeningPlan(0.25, 2, 6)
+    return OpeningPlan(0.125, 2, 4)
+
+
+def opening_groups(batch, mixed, plan=OpeningPlan()):
     """Contiguous rows keep graph replay and archived game order stable."""
     if not mixed:
         return {"normal": slice(0, batch)}
     if batch % 4:
         raise ValueError("Mixed openings require a multiple of four games")
-    return {"normal": slice(0, batch // 4), "explore": slice(batch // 4, batch // 2),
-            "random": slice(batch // 2, batch)}
+    random_start = batch - max(1, int(batch * plan.random_fraction))
+    explore_start = random_start - batch // 4
+    return {"normal": slice(0, explore_start), "explore": slice(explore_start, random_start),
+            "random": slice(random_start, batch)}
 
 
 @torch.no_grad()
-def collect(game, decide, batch, horizon, mixed_openings=False):
-    groups = opening_groups(batch, mixed_openings)
+def collect(game, decide, batch, horizon, mixed_openings=False, plan=OpeningPlan()):
+    groups = opening_groups(batch, mixed_openings, plan)
     state = game.new(batch)
     states = state.new_empty((horizon, *state.shape))
     targets = torch.empty(horizon, batch, game.n + 1, device=state.device)
@@ -89,13 +108,13 @@ def collect(game, decide, batch, horizon, mixed_openings=False):
     for t in range(horizon):
         states[t].copy_(state)
         noise = -torch.empty_like(targets[t]).exponential_().log()
-        if mixed_openings and t < 4:
+        if mixed_openings and t < plan.explore_plies:
             noise[groups["explore"]].mul_(2)
         d = decide(state, noise)
         actions[t].copy_(d.action)
         targets[t].copy_(d.target)
         state = d.next_state
-        if mixed_openings and t < 2:
+        if mixed_openings and t < plan.random_plies:
             # The graph always runs a full batch. Its output buffers are reused,
             # so advance forced rows from the saved pre-move positions.
             rows = groups["random"]
@@ -109,12 +128,12 @@ def collect(game, decide, batch, horizon, mixed_openings=False):
     own = game.ownership(state)
     trainable = states[:, :, -3] < 2
     if mixed_openings:
-        trainable[:2, groups["random"]] = False
+        trainable[:plan.random_plies, groups["random"]] = False
     return Chunk(states, targets, own, state[:, -3] >= 2, game.certified(state), actions,
                  game.device_komi.clone(), trainable)
 
 
-def loss(model, game, chunk, indices):
+def loss(model, game, chunk, indices, stats=None):
     s = chunk.state.flatten(0, 1)[indices]
     rows = indices % chunk.state.size(1)
     f = game.features(s, chunk.komi)
@@ -131,12 +150,17 @@ def loss(model, game, chunk, indices):
     score = F.smooth_l1_loss(output.score / 12, margin / 12, reduction="none")
     liberty = 0. if output.liberty_logits is None else F.cross_entropy(
         output.liberty_logits, f.classes, reduction="none").mean(1)
+    if stats is not None:
+        # Measure KL and value error on the very samples used for this update.
+        with torch.no_grad():
+            entropy = -(pi * pi.clamp_min(1e-20).log()).sum(1)
+            stats.add_(torch.stack(((policy - entropy).sum(), (known * value).sum(), known.sum())))
     # Divide by the full batch. A batch with few reliable results should
     # contribute less terminal supervision, not amplify the surviving labels.
     return (policy + known * value + terminal * (0.5 * ownership + 0.25 * score) + 0.3 * liberty).mean()
 
 
-def learn(game, model, optimizer, replay, steps, batch_size):
+def learn(game, model, optimizer, replay, steps, batch_size, stats=None):
     # Exclude forced openings from all heads, including value and ownership.
     samples = []
     for i, chunk in enumerate(reversed(replay)):
@@ -148,7 +172,7 @@ def learn(game, model, optimizer, replay, steps, batch_size):
     losses = []
     for step in range(steps):
         chunk, ids = samples[step % len(samples)]
-        objective = loss(model, game, chunk, ids[step // len(samples)])
+        objective = loss(model, game, chunk, ids[step // len(samples)], stats)
         optimizer.zero_grad(set_to_none=True)
         objective.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)
@@ -239,7 +263,8 @@ def verify_decisions(reference, decide, state, noise, half):
 def verify_search(search, model, decide, batch, simulations, half):
     """Check the actual replay against eager FP32 on live, passing and finished rows."""
     game = search.game
-    reference = TensorSearch(game, model, simulations, backend="reference", rescale_q=search.rescale_q)
+    reference = TensorSearch(game, model, simulations, backend="reference", rescale_q=search.rescale_q,
+                             root_candidates=search.root_candidates)
     rng = torch.Generator(device=game.device).manual_seed(1907)
     group = torch.arange(batch, device=game.device) % 4
     state = game.new(batch)
@@ -285,8 +310,9 @@ def load_baseline(archive, model, optimizer):
         iteration = last["iteration"]
         if not settings.get("baseline") or iteration != settings["iterations"] or iteration < 1:
             raise ValueError("Expected a completed tensor baseline")
-        if settings["side"] != model.board_side or settings["blocks"] != len(model.blocks):
-            raise ValueError("Checkpoint side or block count does not match the network")
+        if (settings["side"] != model.board_side or settings["blocks"] != len(model.blocks)
+                or settings.get("model", {}).get("channels", model.stem.out_features) != model.stem.out_features):
+            raise ValueError("Checkpoint side, width or block count does not match the network")
         weights = torch.load(BytesIO(z.read(f"model_{iteration}.pt")), map_location="cpu", weights_only=True)
         model.load_state_dict(weights)
         name = f"optimizer_{iteration}.pt"
@@ -296,23 +322,44 @@ def load_baseline(archive, model, optimizer):
         return iteration, float(last["next_komi"]), restored
 
 
+def save_progress(path, directory, model, optimizer, metrics):
+    """Publish a compact, completed prefix without serializing the GPU replay pool."""
+    iteration = metrics["iteration"]
+    settings = json.loads((directory / "settings.json").read_text(encoding="utf-8"))
+    settings["iterations"] = iteration
+    path.parent.mkdir(exist_ok=True, parents=True)
+    temp = path.with_suffix(".tmp")
+    with ZipFile(temp, "w") as archive:
+        archive.writestr("settings.json", json.dumps(settings))
+        archive.writestr("metrics.jsonl", json.dumps(metrics) + "\n")
+        for key, obj in (("model", model), ("optimizer", optimizer)):
+            buffer = BytesIO()
+            torch.save(obj.state_dict(), buffer)
+            archive.writestr(f"{key}_{iteration}.pt", buffer.getvalue())
+    temp.replace(path)
+
+
 def run(args):
     device = torch.device(args.device)
     if device.type == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("Select a GPU runtime or pass --device cpu")
     if min(args.games, args.steps, args.batch_size, args.window, args.iterations) < 1:
         raise ValueError("Training counts must be positive")
+    if args.checkpoint and (not args.baseline or args.throughput):
+        raise ValueError("Rolling checkpoints require baseline training")
+    if min(args.channels, args.blocks) < 1 or args.curriculum_rounds < 0:
+        raise ValueError("Invalid model size or curriculum length")
     torch.manual_seed(args.seed)
     game = TensorGame(args.side, device, args.komi, liberty_planes=args.baseline)
     horizon = args.horizon or 2 * game.n
     if horizon < 2:
         raise ValueError("Expected at least two plies")
-    if args.baseline and (args.iterations < 2 or args.games % 4 or horizon <= 4 or args.throughput):
+    if args.baseline and ((args.iterations < 2 and not args.continue_from)
+                          or args.games % 4 or horizon <= 4 or args.throughput):
         raise ValueError("Baseline requires training, >=2 rounds, games divisible by four and >=5 plies")
     if not args.baseline and (args.auto_komi or args.continue_from or args.mixed_openings):
         raise ValueError("Auto komi, continuation and mixed openings require --baseline")
-    groups = opening_groups(args.games, args.mixed_openings)
-    cfg = ModelConfig(architecture="honeycomb", board_side=args.side, channels=64, residual_blocks=args.blocks,
+    cfg = ModelConfig(architecture="honeycomb", board_side=args.side, channels=args.channels, residual_blocks=args.blocks,
                       global_feature_count=9 if args.baseline else 8,
                       action_size=action_size_for_side(args.side))
     model = HoneycombNet(cfg, liberty_planes=args.baseline).to(device).eval()
@@ -321,17 +368,21 @@ def run(args):
     if args.continue_from:
         offset, komi, restored = load_baseline(args.continue_from, model, optimizer)
         game.set_komi(komi)
+        if args.curriculum_rounds:
+            torch.manual_seed(args.seed + offset)
         print(f"start_round={offset} komi={komi} optimizer_restored={restored} replay_size=0", flush=True)
     end_round = offset + args.iterations
     start_komi = game.komi
-    peak_lr = 1.5e-4 if offset else 6e-4
+    peak_lr = 1.5e-4 if offset and not args.curriculum_rounds else 6e-4
+    groups = opening_groups(args.games, args.mixed_openings, opening_plan(offset + 1, args.curriculum_rounds))
     if args.fp16_search is None:
         args.fp16_search = device.type == "cuda" and args.search_backend != "reference"
     if args.fp16_search and args.search_backend == "reference":
         raise ValueError("The reference backend is the FP32 control")
     inference = deepcopy(model).half().requires_grad_(False) if args.fp16_search else model
-    search = TensorSearch(game, inference, args.simulations, backend=args.search_backend, rescale_q=args.baseline)
-    anchor_round = offset or min(10, max(1, args.iterations // 2))
+    search = TensorSearch(game, inference, args.simulations, backend=args.search_backend, rescale_q=args.baseline,
+                          root_candidates=args.root_candidates)
+    anchor_round = offset or min(120 if args.curriculum_rounds else 10, max(1, args.iterations // 2))
     directory = args.output
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / "settings.json").open("x", encoding="utf-8") as file:
@@ -365,7 +416,9 @@ def run(args):
         iteration = offset + step
         model.eval()
         start = time.perf_counter()
-        chunk = collect(game, decide, args.games, horizon, args.mixed_openings)
+        plan = opening_plan(iteration, args.curriculum_rounds)
+        groups = opening_groups(args.games, args.mixed_openings, plan)
+        chunk = collect(game, decide, args.games, horizon, args.mixed_openings, plan)
         sync(device)
         seconds = time.perf_counter() - start
         train_seconds, objective = 0., None
@@ -373,9 +426,14 @@ def run(args):
             replay.append(chunk)
             model.train()
             if args.baseline:
-                optimizer.param_groups[0]["lr"] = baseline_lr(step, args.iterations, peak_lr)
+                if args.curriculum_rounds:
+                    lr = baseline_lr(min(iteration, args.curriculum_rounds), args.curriculum_rounds, peak_lr)
+                else:
+                    lr = baseline_lr(step, args.iterations, peak_lr)
+                optimizer.param_groups[0]["lr"] = lr
             start = time.perf_counter()
-            loss_value = learn(game, model, optimizer, replay, args.steps, args.batch_size)
+            stats = torch.zeros(3, device=device) if args.baseline else None
+            loss_value = learn(game, model, optimizer, replay, args.steps, args.batch_size, stats)
             if args.fp16_search:
                 # Update in place: CUDA graph replays reference the same weight addresses.
                 inference.load_state_dict(model.state_dict())
@@ -392,7 +450,9 @@ def run(args):
         next_komi = game.komi
         if args.auto_komi and iteration > 10:
             komi_window.append(opening_colors["normal"])
-            if len(komi_window) == 5 and iteration < end_round:
+            # Small batches can need more than five rounds for 128 normal games.
+            enough = not args.curriculum_rounds or sum(row["games"] for row in komi_window) >= 128
+            if len(komi_window) >= 5 and enough and (iteration < end_round or args.curriculum_rounds):
                 next_komi = adjust_komi(game.komi, komi_window, game.n)
                 komi_window.clear()
         if objective is not None and not math.isfinite(objective):
@@ -410,7 +470,13 @@ def run(args):
             training_moves = int(chunk.trainable.sum())
             available = chunk.trainable & known
             entropy = -(chunk.target * chunk.target.clamp_min(1e-20).log()).sum()
+            kl, squared_error, labels = stats.tolist()
             metrics.update(lr=optimizer.param_groups[0]["lr"], training_moves=training_moves,
+                           policy_kl=kl / (args.steps * args.batch_size),
+                           value_mse=squared_error / labels if labels else None,
+                           opening_games={k: s.stop - s.start for k, s in groups.items()},
+                           random_plies=plan.random_plies if args.mixed_openings else 0,
+                           explore_plies=plan.explore_plies if args.mixed_openings else 0,
                            opening_colors=opening_colors, value_coverage=float(available.sum()) / training_moves,
                            target_entropy=float(entropy) / training_moves)
         if device.type == "cuda":
@@ -430,10 +496,13 @@ def run(args):
             torch.save(chunk.actions.T.cpu(), directory / f"actions_{iteration}.pt")
             if iteration == end_round or iteration % 5 == 0 or (args.baseline and iteration == anchor_round):
                 torch.save(model.state_dict(), directory / f"model_{iteration}.pt")
+        if args.checkpoint and (iteration % 10 == 0 or iteration == end_round):
+            save_progress(args.checkpoint, directory, model, optimizer, metrics)
     if args.baseline:
         torch.save(optimizer.state_dict(), directory / f"optimizer_{end_round}.pt")
     if args.throughput and args.verify_search:
-        reference = TensorSearch(game, model, args.simulations, backend="reference", rescale_q=search.rescale_q)
+        reference = TensorSearch(game, model, args.simulations, backend="reference", rescale_q=search.rescale_q,
+                                 root_candidates=search.root_candidates)
         phases = {}
         for phase, state in live_positions(chunk.state).items():
             noise = torch.empty(args.games, game.n + 1, device=device)
@@ -444,8 +513,10 @@ def run(args):
         verification["phases"] = phases
         (directory / "validation.json").write_text(json.dumps(verification), encoding="utf-8")
     if args.evaluate:
-        # Continuations compare both checkpoints at the latest training komi.
-        if not offset:
+        replay.clear()
+        if args.curriculum_rounds:
+            game.set_komi(metrics["komi"])
+        elif not offset:
             game.set_komi(start_komi)
         model.eval()
         results = []
@@ -457,7 +528,8 @@ def run(args):
             opponent = deepcopy(inference).eval()
             opponent.load_state_dict(torch.load(directory / f"model_{anchor_round}.pt",
                                                 map_location=device, weights_only=True))
-            anchor = TensorSearch(game, opponent, args.simulations, backend=args.search_backend, rescale_q=True)
+            anchor = TensorSearch(game, opponent, args.simulations, backend=args.search_backend, rescale_q=True,
+                                  root_candidates=args.root_candidates)
             anchor_decide = decision_fn(anchor, args.games, device.type == "cuda" and not args.eager)
             matches = {}
             for label in ("raw", "search"):
@@ -474,15 +546,20 @@ def run(args):
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", default="cuda", choices=("cpu", "cuda"))
-    parser.add_argument("--baseline", action="store_true", help="Train and evaluate the side-3 self-play baseline.")
+    parser.add_argument("--baseline", action="store_true", help="Train and evaluate the tensor self-play baseline.")
     parser.add_argument("--blocks", type=int, default=4)
+    parser.add_argument("--channels", type=int, default=64)
+    parser.add_argument("--root-candidates", type=int, choices=(8, 16), default=8)
+    parser.add_argument("--curriculum-rounds", type=int, default=0,
+                        help="Absolute length of the three-stage opening and learning rate schedule")
+    parser.add_argument("--checkpoint", type=Path, help="Refresh a resumable ZIP every 10 rounds")
     parser.add_argument("--continue-from", type=Path,
                         help="Load a baseline ZIP and its komi. --iterations specifies additional rounds.")
     parser.add_argument("--side", type=int, default=3)
     parser.add_argument("--komi", type=float, default=2.5)
     parser.add_argument("--auto-komi", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--mixed-openings", action=argparse.BooleanOptionalAction, default=False,
-                        help="Use 25%% normal, 25%% double-noise and 50%% random two-ply openings")
+                        help="Mix normal, double-noise and uniform openings")
     parser.add_argument("--horizon", type=int)
     parser.add_argument("--games", type=int, default=256)
     parser.add_argument("--simulations", type=int, default=16)
@@ -499,9 +576,15 @@ def arguments(argv=None):
                         help="FP16 self-play and evaluation, default on CUDA except the FP32 reference.")
     parser.add_argument("--verify-search", action="store_true", help="Compare with eager FP32 before timing.")
     parser.add_argument("--throughput", action="store_true", help="Freeze weights and time only self-play.")
-    if parser.parse_known_args(argv)[0].baseline:
+    options = parser.parse_known_args(argv)[0]
+    if options.baseline:
         parser.set_defaults(blocks=6, simulations=64, iterations=120, window=16, evaluate=True,
                             auto_komi=True, mixed_openings=True)
+        if options.side == 5:
+            parser.set_defaults(channels=96, blocks=10, simulations=128, root_candidates=16,
+                                iterations=360, curriculum_rounds=360, games=128, komi=5.5)
+            games = parser.parse_known_args(argv)[0].games
+            parser.set_defaults(steps=max(1, round(games * 150 / 108)))
     return parser.parse_args(argv)
 
 

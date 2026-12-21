@@ -5,11 +5,13 @@ from __future__ import annotations
 import argparse
 from collections import deque
 from copy import deepcopy
+from io import BytesIO
 import json
 import math
 from pathlib import Path
 import time
 from typing import NamedTuple
+from zipfile import ZipFile
 
 import torch
 from torch import Tensor
@@ -239,12 +241,31 @@ def adjust_komi(komi, records, vertices):
     return komi + step if abs(komi + step) < vertices else komi
 
 
-def baseline_lr(iteration, iterations):
+def baseline_lr(iteration, iterations, peak=6e-4):
     warmup = min(5, max(1, iterations // 10))
     if iteration <= warmup:
-        return 6e-4 * iteration / warmup
+        return peak * iteration / warmup
     progress = (iteration - warmup) / (iterations - warmup)
-    return 6e-5 + 2.7e-4 * (1 + math.cos(math.pi * progress))
+    return 6e-5 + (peak - 6e-5) * .5 * (1 + math.cos(math.pi * progress))
+
+
+def load_baseline(archive, model, optimizer):
+    """Start a new replay window from the last completed round of a baseline ZIP."""
+    with ZipFile(archive) as z:
+        settings = json.loads(z.read("settings.json"))
+        last = json.loads(z.read("metrics.jsonl").splitlines()[-1])
+        iteration = last["iteration"]
+        if not settings.get("baseline") or iteration != settings["iterations"] or iteration < 1:
+            raise ValueError("Expected a completed tensor baseline")
+        if settings["side"] != model.board_side or settings["blocks"] != len(model.blocks):
+            raise ValueError("Checkpoint side or block count does not match the network")
+        weights = torch.load(BytesIO(z.read(f"model_{iteration}.pt")), map_location="cpu", weights_only=True)
+        model.load_state_dict(weights)
+        name = f"optimizer_{iteration}.pt"
+        restored = name in z.namelist()
+        if restored:
+            optimizer.load_state_dict(torch.load(BytesIO(z.read(name)), map_location="cpu", weights_only=True))
+        return iteration, float(last["next_komi"]), restored
 
 
 def run(args):
@@ -260,25 +281,37 @@ def run(args):
         raise ValueError("Expected at least two plies")
     if args.baseline and (args.iterations < 2 or args.games % 4 or horizon <= 4 or args.throughput):
         raise ValueError("Baseline requires training, >=2 rounds, games divisible by four and >=5 plies")
-    if args.auto_komi and not args.baseline:
-        raise ValueError("Auto komi requires the komi-conditioned baseline")
+    if not args.baseline and (args.auto_komi or args.continue_from):
+        raise ValueError("Auto komi and continuation require --baseline")
     cfg = ModelConfig(architecture="honeycomb", board_side=args.side, channels=64, residual_blocks=args.blocks,
                       global_feature_count=9 if args.baseline else 8,
                       action_size=action_size_for_side(args.side))
     model = HoneycombNet(cfg, liberty_planes=args.baseline).to(device).eval()
     optimizer = None if args.throughput else torch.optim.AdamW(model.parameters(), lr=3e-4, weight_decay=1e-4)
+    offset, restored = 0, False
+    if args.continue_from:
+        offset, komi, restored = load_baseline(args.continue_from, model, optimizer)
+        game.set_komi(komi)
+        print(f"start_round={offset} komi={komi} optimizer_restored={restored} replay_size=0", flush=True)
+    end_round = offset + args.iterations
+    start_komi = game.komi
+    peak_lr = 1.5e-4 if offset else 6e-4
     if args.fp16_search is None:
         args.fp16_search = device.type == "cuda" and args.search_backend != "reference"
     if args.fp16_search and args.search_backend == "reference":
         raise ValueError("The reference backend is the FP32 control")
     inference = deepcopy(model).half().requires_grad_(False) if args.fp16_search else model
     search = TensorSearch(game, inference, args.simulations, backend=args.search_backend, rescale_q=args.baseline)
-    anchor_round = min(10, max(1, args.iterations // 2))
+    anchor_round = offset or min(10, max(1, args.iterations // 2))
     directory = args.output
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / "settings.json").open("x", encoding="utf-8") as file:
         json.dump(dict(vars(args), model=vars(cfg), liberty_planes=game.liberty_planes,
+                       iterations=end_round, start_round=offset, komi=start_komi,
+                       optimizer_restored=restored, peak_lr=peak_lr if args.baseline else None,
                        anchor_round=anchor_round if args.baseline else None), file, default=str, indent=2)
+    if offset:
+        torch.save(model.state_dict(), directory / f"model_{offset}.pt")
     replay = deque(maxlen=args.window)
     if device.type == "cuda":
         free, total = torch.cuda.mem_get_info(device)
@@ -298,7 +331,8 @@ def run(args):
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
     komi_window = []
-    for iteration in range(1, args.iterations + 1):
+    for step in range(1, args.iterations + 1):
+        iteration = offset + step
         model.eval()
         start = time.perf_counter()
         chunk = collect(game, decide, args.games, horizon)
@@ -309,7 +343,7 @@ def run(args):
             replay.append(chunk)
             model.train()
             if args.baseline:
-                optimizer.param_groups[0]["lr"] = baseline_lr(iteration, args.iterations)
+                optimizer.param_groups[0]["lr"] = baseline_lr(step, args.iterations, peak_lr)
             start = time.perf_counter()
             loss_value = learn(game, model, optimizer, replay, args.steps, args.batch_size)
             if args.fp16_search:
@@ -323,7 +357,7 @@ def run(args):
         next_komi = game.komi
         if args.auto_komi and iteration > 10:
             komi_window.append(colors)
-            if iteration % 5 == 0 and iteration < args.iterations:
+            if len(komi_window) == 5 and iteration < end_round:
                 next_komi = adjust_komi(game.komi, komi_window, game.n)
                 komi_window.clear()
         if objective is not None and not math.isfinite(objective):
@@ -357,8 +391,10 @@ def run(args):
             game.set_komi(next_komi)
         if not args.throughput:
             torch.save(chunk.actions.T.cpu(), directory / f"actions_{iteration}.pt")
-            if iteration == args.iterations or iteration % 5 == 0 or (args.baseline and iteration == anchor_round):
+            if iteration == end_round or iteration % 5 == 0 or (args.baseline and iteration == anchor_round):
                 torch.save(model.state_dict(), directory / f"model_{iteration}.pt")
+    if args.baseline:
+        torch.save(optimizer.state_dict(), directory / f"optimizer_{end_round}.pt")
     if args.throughput and args.verify_search:
         reference = TensorSearch(game, model, args.simulations, backend="reference", rescale_q=search.rescale_q)
         phases = {}
@@ -371,7 +407,9 @@ def run(args):
         verification["phases"] = phases
         (directory / "validation.json").write_text(json.dumps(verification), encoding="utf-8")
     if args.evaluate:
-        game.set_komi(args.komi)
+        # Continuations compare both checkpoints at the latest training komi.
+        if not offset:
+            game.set_komi(start_komi)
         model.eval()
         results = []
         for search_enabled in (False, True):
@@ -388,7 +426,7 @@ def run(args):
             for label in ("raw", "search"):
                 report, actions = checkpoint_match(search, anchor, decide, anchor_decide, args.games,
                                                    horizon, label == "search")
-                report.update(anchor_round=anchor_round, candidate_round=args.iterations,
+                report.update(anchor_round=anchor_round, candidate_round=end_round,
                               simulations=args.simulations if label == "search" else 0)
                 matches[label] = report
                 torch.save(actions, directory / f"match_{label}.pt")
@@ -401,6 +439,8 @@ def arguments(argv=None):
     parser.add_argument("--device", default="cuda", choices=("cpu", "cuda"))
     parser.add_argument("--baseline", action="store_true", help="Train and evaluate the side-3 self-play baseline.")
     parser.add_argument("--blocks", type=int, default=4)
+    parser.add_argument("--continue-from", type=Path,
+                        help="Load a baseline ZIP and its komi. --iterations specifies additional rounds.")
     parser.add_argument("--side", type=int, default=3)
     parser.add_argument("--komi", type=float, default=2.5)
     parser.add_argument("--auto-komi", action=argparse.BooleanOptionalAction, default=False)

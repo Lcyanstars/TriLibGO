@@ -6,6 +6,22 @@
 
 在 Colab 打开 [TriLibGo_Tensor.ipynb](../python/rl/TriLibGo_Tensor.ipynb)，选择 GPU 运行时并全部运行。修改内嵌代码后从根目录运行 `python python/tools/package_tensor_colab.py` 更新该文件，并将相同副本写入 `artifacts/colab/`。
 
+## 从上一次训练的末轮继续
+
+把上次下载的结果包保存在本地，运行以下命令生成独立笔记本。将文件名换成实际的结果包名。
+
+```bash
+python python/tools/package_tensor_colab.py --continue-from TriLibGo_tensor_s3_run_233ya_u4.zip
+```
+
+第 120 轮存档会生成 `artifacts/colab/TriLibGo_Continue_120.ipynb`。在 Colab 选择 GPU 后全部运行，无需上传旧结果包。笔记本中含有训练权重，分享时也会一并分享权重。默认新增 120 轮，编号为 121 至 240。初始贴目继承上次末轮的 `next_komi`，每五轮按已判局黑方得分率调整。所有续训评测使用最后一轮实际贴目，固定开局换色对战的对手为续训前的模型。
+
+第一版结果包只有权重、训练指标和动作，没有 AdamW 状态或完整搜索目标。续训时重新初始化 AdamW，用新自博弈重建回放窗口。默认学习率前五轮从 0.00003 升至 0.00015，随后余弦降至 0.00006。新版结果包另存末轮优化器状态，下一次会自动读取。每段续训都重建回放窗口和学习率计划。命令行等价入口如下。
+
+```bash
+python -m python.rl.tensor_train --baseline --continue-from TriLibGo_tensor_s3_run_233ya_u4.zip --iterations 120 --seed 157 --search-backend triton --verify-search --output artifacts/tensor/baseline02
+```
+
 ## 从零训练基线
 
 默认 `baseline` 模式直接训练。边长 3，种子 37，每轮 256 盘，每手 64 次模拟，每盘至多 108 手。120 轮共 30,720 盘。每轮 AdamW 更新 128 次，批量 256，回放最近 16 轮。前 5 轮将学习率线性提高到 0.0006，随后按余弦降至 0.00006。每 5 轮保存一次模型。命令行等价入口为

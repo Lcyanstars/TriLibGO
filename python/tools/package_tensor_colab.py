@@ -1,11 +1,38 @@
-"""Generate a fresh, source-only single-GPU Colab experiment."""
+"""Generate a fresh Colab experiment or a standalone continuation notebook."""
+import argparse
 import ast
+import base64
+from io import BytesIO
 import json
 from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
 
 
-def build(root: Path):
+def compact_checkpoint(archive):
+    """Embed only the final weights, optional optimizer and required metadata."""
+    buf = BytesIO()
+    with ZipFile(archive) as z, ZipFile(buf, "w", ZIP_DEFLATED) as out:
+        cfg = json.loads(z.read("settings.json"))
+        last = json.loads(z.read("metrics.jsonl").splitlines()[-1])
+        step = int(last["iteration"])
+        if not cfg.get("baseline") or cfg["iterations"] != step or step < 1:
+            raise ValueError("Expected a completed tensor baseline ZIP")
+        if cfg["side"] != 3 or cfg["blocks"] != 6:
+            raise ValueError("This Colab preset expects the side-3, six-block baseline")
+        keys = ("baseline", "iterations", "side", "blocks")
+        out.writestr("settings.json", json.dumps({k: cfg[k] for k in keys}))
+        out.writestr("metrics.jsonl", json.dumps(last))
+        out.writestr(f"model_{step}.pt", z.read(f"model_{step}.pt"))
+        name = f"optimizer_{step}.pt"
+        restored = name in z.namelist()
+        if restored:
+            out.writestr(name, z.read(name))
+    return step, float(last["next_komi"]), restored, base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def build(root: Path, archive=None):
     cells = []
+    offset = 0
 
     def add(name, text, markdown=False, form=False):
         cell = dict(id=name, metadata={}, source=text.strip().splitlines(keepends=True))
@@ -18,14 +45,27 @@ def build(root: Path):
                 cell["metadata"]["cellView"] = "form"
         cells.append(cell)
 
-    add("intro", """
+    if archive:
+        offset, komi, restored, payload = compact_checkpoint(archive)
+        optimizer = "恢复 AdamW 状态" if restored else "旧存档未保存 AdamW 状态，本次重新初始化优化器"
+        add("intro", f"""
+# 三气围棋 · 从第 {offset} 轮续训
+
+选择 GPU 运行时后点「全部运行」。已内嵌第 {offset} 轮模型，无需上传旧文件。默认追加 120 轮，每轮 256 盘，每手 64 次模拟，沿用上一轮白贴 {komi:g}，训练中继续动态调整贴目。
+
+{optimizer}。回放池从新棋谱逐轮重建，学习率用 5 轮升到 0.00015，再衰减到 0.00006。网络、输入、计分和循环规则保持不变。
+
+训练结束后，新旧模型使用末轮最新贴目，按相同开局换色对战。结果包包含新棋谱、对战、每 5 轮的权重和末轮优化器状态。最后一个单元格自动下载。
+""", True)
+    else:
+        add("intro", """
 # 三气围棋 · 边长 3 自对弈训练基线
 
 选择 GPU 后点「全部运行」。默认 baseline 模式跳过测速，从零训练 120 轮，每轮 256 盘，每手 64 次模拟，每盘上限 108 手。网络为 64 通道、6 个残差块，输入逐点气数。自对弈和评测用同一份 FP16 权重，参数更新用 FP32。每 5 轮保存一次模型。
 
 训练时默认自动调整贴目，黑白胜率按已判定局统计。评测固定使用起始贴目，与随机、贪吃对手和本次训练的早期模型换色对战。主指标是带搜索模型对早期模型的同开局换色成绩，未定局不给胜分。训练结束自动下载模型、训练指标、棋谱和评测结果。parallel、compare、limit 是独立测速模式，只有测速模式使用 train_after_benchmark 开关。
 """, True)
-    add("settings", '''
+    settings = '''
 #@title 1 · 参数与设备
 side = 3 #@param {type:"integer"}
 games = 256 #@param [256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536] {type:"raw"}
@@ -51,7 +91,12 @@ def write_source(name, content):
     p = work / name
     p.parent.mkdir(exist_ok=True, parents=True)
     p.write_text(content, encoding="utf-8")
-''')
+'''
+    if archive:
+        settings = settings.replace('komi = 2.5 #@param {type:"number"}', f'komi = {komi!r}')
+        settings = settings.replace('mode = "baseline" #@param ["baseline", "parallel", "compare", "limit"]',
+                                    'mode = "baseline"')
+    add("settings", settings)
     paths = ["python/__init__.py"] + ["python/rl/" + name + ".py" for name in
                                      ("__init__", "config", "topology", "model", "tensor_game",
                                       "tensor_search", "tensor_kernels", "tensor_match", "tensor_train")]
@@ -62,8 +107,21 @@ def write_source(name, content):
             assert "'''" not in code
             source.append(f"write_source({name!r}, r'''{code}''')")
         add(f"source-{i}", "\n".join(source), form=True)
-    add("benchmark", r'''
+    if archive:
+        encoded = "\n".join(payload[i:i+100] for i in range(0, len(payload), 100))
+        add("checkpoint", f'''
+#@title 2.4 · 恢复第 {offset} 轮存档
+import base64
+(work / "previous.zip").write_bytes(base64.b64decode("""
+{encoded}
+"""))
+print("已准备第 {offset} 轮权重。")
+''', form=True)
+    add("benchmark", f'''
 #@title 3 · 设置训练任务或运行测速
+start_round = {offset}
+seed = 37 + start_round
+''' + r'''
 def train_steps(count):
     return max(8, round(count * 6 * side**2 / 108))
 
@@ -83,6 +141,8 @@ def experiment(folder, count, rounds, horizon=None, graph=True, backend="torch",
         cmd.append("--throughput")
     if baseline:
         cmd += ["--baseline", "--verify-search", "--auto-komi" if auto_komi else "--no-auto-komi"]
+        if start_round:
+            cmd += ["--continue-from", str(work / "previous.zip"), "--seed", str(seed)]
     if horizon:
         cmd += ["--horizon", str(horizon), "--steps", "8"]
     else:
@@ -99,7 +159,7 @@ def experiment(folder, count, rounds, horizon=None, graph=True, backend="torch",
             if baseline and line.startswith('{"iteration":'):
                 m = json.loads(line)
                 c = m["colors"]
-                print(f"第 {m['iteration']}/{rounds} 轮，{m['positions_per_second']:.0f} 手/秒，"
+                print(f"第 {m['iteration']}/{start_round + rounds} 轮，{m['positions_per_second']:.0f} 手/秒，"
                       f"贴目 {m['komi']:g} → {m['next_komi']:g}，"
                       f"黑胜 {rate_text(c['black_win_rate'])}，白胜 {rate_text(c['white_win_rate'])}，"
                       f"未定 {c['unresolved']}，胜负标签覆盖 {m['value_coverage']:.1%}，"
@@ -223,7 +283,7 @@ selected_games = min((r["games"] for r in safe if r["positions_per_second"] >= 0
 if mode == "baseline":
     selected_games = games
     probe_plies, probe_seconds = None, 0.
-    print(f"从零训练 {iterations} 轮，合计 {iterations * games} 盘，每轮 {train_steps(games)} 次更新。")
+    print(f"训练第 {start_round + 1} 至 {start_round + iterations} 轮，合计 {iterations * games} 盘，每轮 {train_steps(games)} 次更新。")
 else:
     print(f"测速耗时 {probe_seconds:.1f} 秒。")
 if scan_limit:
@@ -246,7 +306,7 @@ output = Path(tempfile.mkdtemp(prefix="run_", dir=work))
 summary = dict(gpu=torch.cuda.get_device_name(0), torch=torch.__version__, cuda=torch.version.cuda,
                side=side, komi=komi, simulations=simulations, probe_plies=probe_plies, graph=use_graph,
                scan_limit=scan_limit, train_backend=train_backend, fastest_label=fastest.get("label") if fastest else None,
-               mode=mode, frozen_weights=parallel, train_fp16=True, seed=37,
+               mode=mode, frozen_weights=parallel, train_fp16=True, seed=seed, start_round=start_round,
                auto_komi=mode == "baseline" and auto_komi, evaluation_komi=komi,
                ceiling=None if parallel else games, maximum=maximum, failed_at=failed_at, recommended=selected_games,
                fastest=fastest["games"] if fastest else None)
@@ -266,7 +326,11 @@ if (mode == "baseline" or train_after_benchmark) and selected_games:
               "执黑胜率", rate_text(r["as_black"]["win_rate"]), "执白胜率", rate_text(r["as_white"]["win_rate"]),
               "盘面胜", r["board_wins"], "确认胜", r["decisive_wins"], "未定", r["unresolved"])
     if mode == "baseline":
-        for label, r in json.loads((output / "matches.json").read_text()).items():
+        matches = json.loads((output / "matches.json").read_text())
+        if matches:
+            summary["evaluation_komi"] = matches["search"]["komi"]
+            (output / "summary.json").write_text(json.dumps(summary, indent=2))
+        for label, r in matches.items():
             print("搜索" if label == "search" else "裸策略",
                   f"第 {r['candidate_round']} 轮对第 {r['anchor_round']} 轮，"
                   f"贴目 {r['komi']:g}，执黑胜率 {rate_text(r['as_black']['win_rate'])}，"
@@ -287,10 +351,17 @@ files.download(shutil.make_archive(str(work / f"TriLibGo_tensor_s{side}_{output.
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--continue-from", type=Path, help="Embed the final checkpoint from a baseline ZIP")
+    args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
-    notebook = json.dumps(build(root), ensure_ascii=False, indent=1) + "\n"
-    for directory in (root / "python/rl", root / "artifacts/colab"):
-        target = directory / "TriLibGo_Tensor.ipynb"
+    notebook = json.dumps(build(root, args.continue_from), ensure_ascii=False, indent=1) + "\n"
+    targets = [root / "python/rl/TriLibGo_Tensor.ipynb", root / "artifacts/colab/TriLibGo_Tensor.ipynb"]
+    if args.continue_from:
+        with ZipFile(args.continue_from) as z:
+            offset = int(json.loads(z.read("settings.json"))["iterations"])
+        targets = [root / f"artifacts/colab/TriLibGo_Continue_{offset}.ipynb"]
+    for target in targets:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(notebook, encoding="utf-8")
         print(target)

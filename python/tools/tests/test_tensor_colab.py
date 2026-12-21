@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import MagicMock, patch
+from zipfile import ZipFile
 
 from python.tools.package_tensor_colab import build
 
@@ -32,6 +33,27 @@ class TensorColabTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[3]
         notebook = json.loads((root / "python/rl/TriLibGo_Tensor.ipynb").read_text(encoding="utf-8"))
         self.assertEqual(notebook, build(root), "Run python python/tools/package_tensor_colab.py")
+
+    def test_embedded_continuation_keeps_only_the_last_checkpoint(self):
+        root = Path(__file__).resolve().parents[3]
+        archive = self.ns["work"] / "run.zip"
+        with ZipFile(archive, "w") as z:
+            z.writestr("settings.json", json.dumps(dict(baseline=True, side=3, blocks=6, iterations=120)))
+            z.writestr("metrics.jsonl", json.dumps(dict(iteration=120, next_komi=9.5)))
+            z.writestr("model_10.pt", b"old")
+            z.writestr("model_120.pt", b"current")
+            z.writestr("optimizer_120.pt", b"optimizer")
+        cells = {c["id"]: "".join(c["source"]) for c in build(root, archive)["cells"]}
+        self.assertIn("komi = 9.5", cells["settings"])
+        self.ns.update(mode="baseline", auto_komi=True, iterations=120, games=256)
+        with redirect_stdout(io.StringIO()):
+            exec(cells["checkpoint"], self.ns)
+            exec(cells["benchmark"], self.ns)
+        self.assertEqual(self.ns["start_round"], 120)
+        with ZipFile(self.ns["work"] / "previous.zip") as z:
+            self.assertNotIn("model_10.pt", z.namelist())
+            self.assertEqual(z.read("model_120.pt"), b"current")
+            self.assertEqual(z.read("optimizer_120.pt"), b"optimizer")
 
     def test_baseline_skips_probe_and_launches_fresh_training(self):
         self.ns.update(mode="baseline", games=256, simulations=64, iterations=120, auto_komi=True,

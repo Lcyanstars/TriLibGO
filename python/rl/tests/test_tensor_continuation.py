@@ -39,11 +39,20 @@ class ContinuationTests(unittest.TestCase):
                               "--side", "2", "--blocks", "1", "--continue-from", str(archive),
                               "--iterations", "6", "--games", "4", "--horizon", "6", "--simulations", "16",
                               "--steps", "1", "--batch-size", "4"])
-            with patch("python.rl.tensor_train.adjust_komi", return_value=10.5), redirect_stdout(StringIO()):
+            windows = []
+
+            def adjust(komi, records, vertices):
+                windows.append(list(records))
+                return 10.5
+
+            with patch("python.rl.tensor_train.adjust_komi", side_effect=adjust), redirect_stdout(StringIO()):
                 run(args)
             rows = list(map(json.loads, (output / "metrics.jsonl").read_text().splitlines()))
             self.assertEqual([r["iteration"] for r in rows], list(range(121, 127)))
             self.assertEqual([r["komi"] for r in rows], [9.5] * 5 + [10.5])
+            self.assertEqual(windows, [[r["opening_colors"]["normal"] for r in rows[:5]]])
+            self.assertEqual([group["games"] for group in rows[0]["opening_colors"].values()], [1, 1, 2])
+            self.assertTrue(all(r["training_moves"] == r["moves"] - 4 for r in rows))
             for match in json.loads((output / "matches.json").read_text()).values():
                 self.assertEqual((match["anchor_round"], match["candidate_round"]), (120, 126))
                 self.assertEqual(match["komi"], 10.5)

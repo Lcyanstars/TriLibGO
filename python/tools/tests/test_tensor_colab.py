@@ -23,6 +23,7 @@ class TensorColabTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.ns = dict(work=Path(temp.name), side=3, komi=2.5, games=2048, simulations=16,
                        iterations=10, device="cuda", train_after_benchmark=True, cuda_graph=True, mode="limit",
+                       mixed_openings=True,
                        statistics=statistics, torch=MagicMock(__version__="test"),
                        sys=sys, json=json, time=time, tempfile=tempfile, Path=Path,
                        subprocess=subprocess)
@@ -77,7 +78,8 @@ class TensorColabTests(unittest.TestCase):
             exec(self.cells["train"], self.ns)
             popen.assert_called_once()
             cmd = popen.call_args.args[0]
-            for key in ("--baseline", "--fp16-search", "--evaluate", "--verify-search", "--auto-komi"):
+            for key in ("--baseline", "--fp16-search", "--evaluate", "--verify-search", "--auto-komi",
+                        "--mixed-openings"):
                 self.assertIn(key, cmd)
             self.assertNotIn("--throughput", cmd)
             self.assertNotIn("--horizon", cmd)

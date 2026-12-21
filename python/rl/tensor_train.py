@@ -32,6 +32,7 @@ class Chunk(NamedTuple):
     certified: Tensor
     actions: Tensor
     komi: Tensor
+    trainable: Tensor
 
 
 def decision_fn(search, batch, capture):
@@ -68,8 +69,19 @@ def decision_fn(search, batch, capture):
     return replay
 
 
+def opening_groups(batch, mixed):
+    """Contiguous rows keep graph replay and archived game order stable."""
+    if not mixed:
+        return {"normal": slice(0, batch)}
+    if batch % 4:
+        raise ValueError("Mixed openings require a multiple of four games")
+    return {"normal": slice(0, batch // 4), "explore": slice(batch // 4, batch // 2),
+            "random": slice(batch // 2, batch)}
+
+
 @torch.no_grad()
-def collect(game, decide, batch, horizon):
+def collect(game, decide, batch, horizon, mixed_openings=False):
+    groups = opening_groups(batch, mixed_openings)
     state = game.new(batch)
     states = state.new_empty((horizon, *state.shape))
     targets = torch.empty(horizon, batch, game.n + 1, device=state.device)
@@ -77,13 +89,29 @@ def collect(game, decide, batch, horizon):
     for t in range(horizon):
         states[t].copy_(state)
         noise = -torch.empty_like(targets[t]).exponential_().log()
+        if mixed_openings and t < 4:
+            noise[groups["explore"]].mul_(2)
         d = decide(state, noise)
         actions[t].copy_(d.action)
         targets[t].copy_(d.target)
         state = d.next_state
+        if mixed_openings and t < 2:
+            # The graph always runs a full batch. Its output buffers are reused,
+            # so advance forced rows from the saved pre-move positions.
+            rows = groups["random"]
+            before = states[t, rows]
+            f = game.features(before)
+            # The argmax of iid Gumbels over legal placements is uniform.
+            forced = noise[rows, :-1].masked_fill(~f.legal[:, :-1], -torch.inf).argmax(1)
+            actions[t, rows].copy_(forced)
+            targets[t, rows].zero_()
+            state = torch.cat((state[:rows.start], game.step(before, forced, f.liberties)))
     own = game.ownership(state)
+    trainable = states[:, :, -3] < 2
+    if mixed_openings:
+        trainable[:2, groups["random"]] = False
     return Chunk(states, targets, own, state[:, -3] >= 2, game.certified(state), actions,
-                 game.device_komi.clone())
+                 game.device_komi.clone(), trainable)
 
 
 def loss(model, game, chunk, indices):
@@ -109,12 +137,12 @@ def loss(model, game, chunk, indices):
 
 
 def learn(game, model, optimizer, replay, steps, batch_size):
-    # Uniform over chunks, then uniform over actual moves in that chunk.
+    # Exclude forced openings from all heads, including value and ownership.
     samples = []
     for i, chunk in enumerate(reversed(replay)):
         count = len(range(i, steps, len(replay)))
         if count:
-            weights = (chunk.state[:, :, -3] < 2).flatten().float()
+            weights = chunk.trainable.flatten().float()
             indices = torch.multinomial(weights, count * batch_size, replacement=True)
             samples.append((chunk, indices.view(count, batch_size)))
     losses = []
@@ -281,8 +309,9 @@ def run(args):
         raise ValueError("Expected at least two plies")
     if args.baseline and (args.iterations < 2 or args.games % 4 or horizon <= 4 or args.throughput):
         raise ValueError("Baseline requires training, >=2 rounds, games divisible by four and >=5 plies")
-    if not args.baseline and (args.auto_komi or args.continue_from):
-        raise ValueError("Auto komi and continuation require --baseline")
+    if not args.baseline and (args.auto_komi or args.continue_from or args.mixed_openings):
+        raise ValueError("Auto komi, continuation and mixed openings require --baseline")
+    groups = opening_groups(args.games, args.mixed_openings)
     cfg = ModelConfig(architecture="honeycomb", board_side=args.side, channels=64, residual_blocks=args.blocks,
                       global_feature_count=9 if args.baseline else 8,
                       action_size=action_size_for_side(args.side))
@@ -307,6 +336,7 @@ def run(args):
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / "settings.json").open("x", encoding="utf-8") as file:
         json.dump(dict(vars(args), model=vars(cfg), liberty_planes=game.liberty_planes,
+                       opening_games={k: s.stop - s.start for k, s in groups.items()},
                        iterations=end_round, start_round=offset, komi=start_komi,
                        optimizer_restored=restored, peak_lr=peak_lr if args.baseline else None,
                        anchor_round=anchor_round if args.baseline else None), file, default=str, indent=2)
@@ -335,7 +365,7 @@ def run(args):
         iteration = offset + step
         model.eval()
         start = time.perf_counter()
-        chunk = collect(game, decide, args.games, horizon)
+        chunk = collect(game, decide, args.games, horizon, args.mixed_openings)
         sync(device)
         seconds = time.perf_counter() - start
         train_seconds, objective = 0., None
@@ -353,10 +383,15 @@ def run(args):
             train_seconds = time.perf_counter() - start
             objective = float(loss_value)
         moves = int((chunk.state[:, :, -3] < 2).sum())
-        colors = color_results(chunk.ownership.sum(1) - chunk.komi, chunk.terminal | chunk.certified)
+        margin = chunk.ownership.sum(1) - chunk.komi
+        known = chunk.terminal | chunk.certified
+        colors = color_results(margin, known)
+        opening_colors = {"normal": colors}
+        if args.mixed_openings:
+            opening_colors = {k: color_results(margin[s], known[s]) for k, s in groups.items()}
         next_komi = game.komi
         if args.auto_komi and iteration > 10:
-            komi_window.append(colors)
+            komi_window.append(opening_colors["normal"])
             if len(komi_window) == 5 and iteration < end_round:
                 next_komi = adjust_komi(game.komi, komi_window, game.n)
                 komi_window.clear()
@@ -372,10 +407,12 @@ def run(args):
                        unresolved_caps=int((~chunk.terminal & ~chunk.certified).sum()),
                        peak_allocated_mb=0)
         if args.baseline:
-            available = (chunk.state[:, :, -3] < 2) & (chunk.terminal | chunk.certified)
+            training_moves = int(chunk.trainable.sum())
+            available = chunk.trainable & known
             entropy = -(chunk.target * chunk.target.clamp_min(1e-20).log()).sum()
-            metrics.update(lr=optimizer.param_groups[0]["lr"], value_coverage=float(available.sum()) / moves,
-                           target_entropy=float(entropy) / moves)
+            metrics.update(lr=optimizer.param_groups[0]["lr"], training_moves=training_moves,
+                           opening_colors=opening_colors, value_coverage=float(available.sum()) / training_moves,
+                           target_entropy=float(entropy) / training_moves)
         if device.type == "cuda":
             # Size a full replay window plus the incoming chunk, even in a short probe.
             chunk_bytes = sum(t.numel() * t.element_size() for t in chunk)
@@ -444,6 +481,8 @@ def arguments(argv=None):
     parser.add_argument("--side", type=int, default=3)
     parser.add_argument("--komi", type=float, default=2.5)
     parser.add_argument("--auto-komi", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--mixed-openings", action=argparse.BooleanOptionalAction, default=False,
+                        help="Use 25%% normal, 25%% double-noise and 50%% random two-ply openings")
     parser.add_argument("--horizon", type=int)
     parser.add_argument("--games", type=int, default=256)
     parser.add_argument("--simulations", type=int, default=16)
@@ -461,7 +500,8 @@ def arguments(argv=None):
     parser.add_argument("--verify-search", action="store_true", help="Compare with eager FP32 before timing.")
     parser.add_argument("--throughput", action="store_true", help="Freeze weights and time only self-play.")
     if parser.parse_known_args(argv)[0].baseline:
-        parser.set_defaults(blocks=6, simulations=64, iterations=120, window=16, evaluate=True, auto_komi=True)
+        parser.set_defaults(blocks=6, simulations=64, iterations=120, window=16, evaluate=True,
+                            auto_komi=True, mixed_openings=True)
     return parser.parse_args(argv)
 
 

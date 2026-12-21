@@ -80,6 +80,16 @@ def export(archive, output, rounds=None):
                 raise ValueError(f"{key} double-pass count differs from archive")
             if "colors" in info and colors != info["colors"]:
                 raise ValueError(f"{key} outcomes differ from archive")
+            if not players and cfg.get("mixed_openings"):
+                start = 0
+                for name in ("normal", "explore", "random"):
+                    stop = start + cfg["opening_games"][name]
+                    for row in rows[start:stop]:
+                        row.update(opening=name, opening_plies=2 if name == "random" else 0)
+                        row["source"] += f" {name}"
+                    start = stop
+                if start != len(rows):
+                    raise ValueError(f"{key} opening counts differ from archive")
             if players:
                 if len(rows) % 2 or not torch.equal(data[::2, :4], data[1::2, :4]):
                     raise ValueError(f"{key} does not contain paired openings")

@@ -22,6 +22,20 @@ python python/tools/package_tensor_colab.py --continue-from TriLibGo_tensor_s3_r
 python -m python.rl.tensor_train --baseline --continue-from TriLibGo_tensor_s3_run_233ya_u4.zip --iterations 120 --seed 157 --search-backend triton --verify-search --output artifacts/tensor/baseline02
 ```
 
+## 混合开局
+
+新版 `--baseline` 默认使用混合开局，从零训练和续训均可用。训练第一版模型时使用的全正常开局可通过 `--no-mixed-openings` 或取消勾选笔记本中的 `mixed_openings` 恢复。
+
+| 每轮 256 盘的棋谱编号 | 分组 | 开局处理 | 参与学习 |
+|---|---|---|---|
+| 1–64 | normal | 常规带噪搜索 | 从第 1 手开始 |
+| 65–128 | explore | 前 4 手根节点 Gumbel 噪声乘 2 | 从第 1 手开始 |
+| 129–256 | random | 黑白各在合法落点中均匀随机走 1 手 | 从第 3 手开始 |
+
+更换并行盘数时按 1:1:2 划分。CUDA Graph 仍按固定批量搜索，前两手随机组使用独立同分布的 Gumbel 噪声在合法落点中取最大值，覆盖搜索结果。这些强制动作保留在棋谱，回放采样时从所有训练目标中排除。评测沿用配对随机四手开局。
+
+贴目只由正常组调整。默认每五轮累计 320 盘正常组棋局，沿用原有已判局门槛和 45%–55% 的调整区间。`metrics.jsonl` 中 `colors` 统计全部对局，`opening_colors` 分组记录黑白胜率及未定数，`training_moves` 只含可训练手数。胜负标签覆盖率和搜索目标熵也按可训练手数计算。
+
 ## 从零训练基线
 
 默认 `baseline` 模式直接训练。边长 3，种子 37，每轮 256 盘，每手 64 次模拟，每盘至多 108 手。120 轮共 30,720 盘。每轮 AdamW 更新 128 次，批量 256，回放最近 16 轮。前 5 轮将学习率线性提高到 0.0006，随后按余弦降至 0.00006。每 5 轮保存一次模型。命令行等价入口为

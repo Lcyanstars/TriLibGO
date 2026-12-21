@@ -51,7 +51,7 @@ def build(root: Path, archive=None):
         add("intro", f"""
 # 三气围棋 · 从第 {offset} 轮续训
 
-选择 GPU 运行时后点「全部运行」。已内嵌第 {offset} 轮模型，无需上传旧文件。默认追加 120 轮，每轮 256 盘，每手 64 次模拟，沿用上一轮白贴 {komi:g}，训练中继续动态调整贴目。
+选择 GPU 运行时后点「全部运行」。已内嵌第 {offset} 轮模型，无需上传旧文件。默认追加 120 轮，每轮 256 盘，搜索时每手 64 次模拟。初始黑贴白 {komi:g} 目，训练中继续动态调整贴目。
 
 {optimizer}。回放池从新棋谱逐轮重建，学习率用 5 轮升到 0.00015，再衰减到 0.00006。网络、输入、计分和循环规则保持不变。
 
@@ -65,6 +65,9 @@ def build(root: Path, archive=None):
 
 训练时默认自动调整贴目，黑白胜率按已判定局统计。评测固定使用起始贴目，与随机、贪吃对手和本次训练的早期模型换色对战。主指标是带搜索模型对早期模型的同开局换色成绩，未定局不给胜分。训练结束自动下载模型、训练指标、棋谱和评测结果。parallel、compare、limit 是独立测速模式，只有测速模式使用 train_after_benchmark 开关。
 """, True)
+    add("openings", """
+**混合开局** 默认每轮 128 盘前两手在合法落点中均匀随机，64 盘前四手的 Gumbel 噪声加倍，64 盘正常自博弈。随机组从第 3 手开始训练，增强探索组从第 5 手恢复正常噪声。只有正常组的成绩参与动态贴目。关闭 mixed_openings 可恢复全正常开局。该设置不影响测速和换色评测。
+""", True)
     settings = '''
 #@title 1 · 参数与设备
 side = 3 #@param {type:"integer"}
@@ -74,6 +77,7 @@ iterations = 120 #@param {type:"integer"}
 simulations = 64 #@param [16, 32, 64] {type:"raw"}
 komi = 2.5 #@param {type:"number"}
 auto_komi = True #@param {type:"boolean"}
+mixed_openings = True #@param {type:"boolean"}
 train_after_benchmark = False #@param {type:"boolean"}
 cuda_graph = True #@param {type:"boolean"}
 
@@ -141,6 +145,7 @@ def experiment(folder, count, rounds, horizon=None, graph=True, backend="torch",
         cmd.append("--throughput")
     if baseline:
         cmd += ["--baseline", "--verify-search", "--auto-komi" if auto_komi else "--no-auto-komi"]
+        cmd.append("--mixed-openings" if mixed_openings else "--no-mixed-openings")
         if start_round:
             cmd += ["--continue-from", str(work / "previous.zip"), "--seed", str(seed)]
     if horizon:
@@ -158,11 +163,16 @@ def experiment(folder, count, rounds, horizon=None, graph=True, backend="torch",
             out.write(line)
             if baseline and line.startswith('{"iteration":'):
                 m = json.loads(line)
-                c = m["colors"]
+                c = m["opening_colors"]["normal"]
+                detail = ""
+                if mixed_openings:
+                    extra = m["opening_colors"]
+                    detail = (f"增强组黑胜 {rate_text(extra['explore']['black_win_rate'])}，"
+                              f"随机组黑胜 {rate_text(extra['random']['black_win_rate'])}，")
                 print(f"第 {m['iteration']}/{start_round + rounds} 轮，{m['positions_per_second']:.0f} 手/秒，"
                       f"贴目 {m['komi']:g} → {m['next_komi']:g}，"
-                      f"黑胜 {rate_text(c['black_win_rate'])}，白胜 {rate_text(c['white_win_rate'])}，"
-                      f"未定 {c['unresolved']}，胜负标签覆盖 {m['value_coverage']:.1%}，"
+                      f"正常组黑胜 {rate_text(c['black_win_rate'])}，白胜 {rate_text(c['white_win_rate'])}，"
+                      f"{detail}全组未定 {m['unresolved_caps']}，胜负标签覆盖 {m['value_coverage']:.1%}，"
                       f"损失 {m['loss']:.3f}", flush=True)
             elif not horizon or line.startswith(("graph_stage=", "validation=")):
                 print(line, end="", flush=True)
@@ -284,6 +294,8 @@ if mode == "baseline":
     selected_games = games
     probe_plies, probe_seconds = None, 0.
     print(f"训练第 {start_round + 1} 至 {start_round + iterations} 轮，合计 {iterations * games} 盘，每轮 {train_steps(games)} 次更新。")
+    if mixed_openings:
+        print(f"每轮正常 {games//4} 盘，增强探索 {games//4} 盘，随机前两手 {games//2} 盘。")
 else:
     print(f"测速耗时 {probe_seconds:.1f} 秒。")
 if scan_limit:
@@ -308,6 +320,7 @@ summary = dict(gpu=torch.cuda.get_device_name(0), torch=torch.__version__, cuda=
                scan_limit=scan_limit, train_backend=train_backend, fastest_label=fastest.get("label") if fastest else None,
                mode=mode, frozen_weights=parallel, train_fp16=True, seed=seed, start_round=start_round,
                auto_komi=mode == "baseline" and auto_komi, evaluation_komi=komi,
+               mixed_openings=mode == "baseline" and mixed_openings,
                ceiling=None if parallel else games, maximum=maximum, failed_at=failed_at, recommended=selected_games,
                fastest=fastest["games"] if fastest else None)
 (output / "summary.json").write_text(json.dumps(summary, indent=2))

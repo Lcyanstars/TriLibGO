@@ -4,17 +4,40 @@
 
 [边长 3 参数、240 轮训练曲线与评测](side3-training.md) · [边长 5 Transformer 验证 Notebook](../python/rl/TriLibGo_Side5.ipynb)
 
-## 边长 5 原版 GNN 的性能测试
+## 边长 5 的 H100 选型
 
-将 [TriLibGo_Side5_Profile.ipynb](../python/rl/TriLibGo_Side5_Profile.ipynb) 上传到 Colab，选 GPU 后全部运行。无需上传训练包。结果 ZIP 包含 `profile.json` 和 `run.log`。本机也可以直接运行以下命令。
+把 [TriLibGo_Side5_Profile.ipynb](../python/rl/TriLibGo_Side5_Profile.ipynb) 上传到 Colab，选 H100 后全部运行。无需训练包。默认依次启动四个独立进程，使用相同的局面池与根噪声。也可选 `models=base` 单独测主力模型。命令行单组示例如下。
 
 ```bash
-python -m python.rl.tensor_profile --output artifacts/tensor/profile.json
+python -m python.rl.tensor_sweep --preset base --output artifacts/tensor/h100 --batches 128 64 32 256 512 --simulations 128 64 --update-batches 128 256 512 1024 --repeats 3
 ```
 
-默认用固定的随机权重和同一组合法局面，比较 64、128、256、512 盘以及每手 64、128 次模拟。每档先预热，在无分项计时的搜索上测吞吐。以 128 盘、128 次模拟为基准，单独给搜索各阶段计时，记录正常与分项计时之比。图内计时失败时，报告会标明普通执行模式并保留异常。残差块的独立测量不能与搜索耗时相加。补齐测试比较 96 盘活棋单独运行和再带上 32 盘已结束棋局的耗时，未计入动态合批成本。
+| 档位 | 主干 | 宽度 | 外层块数 |
+|---|---|---:|---:|
+| base | Transformer | 384 | 5 |
+| small | Transformer | 256 | 3 |
+| large | Transformer | 512 | 8 |
+| gnn | Honeycomb GNN | 96 | 10 |
 
-FP32 更新使用临时副本和合成标签。结果适合比较速度，不能衡量棋力、实际终局分布或完整训练的显存峰值。`--device cpu` 使用小批量 FP32 验证流程。
+- **搜索**。共 40 档实测，FP16 网络、16 个根候选、Triton、CUDA Graph。可另开 1024 盘和 256 次模拟。预热后对固定局面计时，默认取三次中位数。每手吞吐包含一次完整搜索。比较同一模型、同一模拟次数下共同局面上的动作一致率及策略总变差距离。首个成功档另测搜索分项，base 还测 25% 棋局结束时静态补齐的代价。
+- **训练更新**。共 16 档实测，临时模型用真实搜索策略及合成终局标签做 FP32 更新。CSV 中每个搜索档和更新档的组合由两项独立计时推算。JSON 保留原始耗时、分项、显存及失败原因。运行日志和可用时每 500 毫秒的 `nvidia-smi` 采样随 ZIP 下载。采样包含预热和捕获，显存占用率不能代表计算利用率。
+- **读结果**。按 46,080 盘、每盘固定调度 300 手、累计抽样 16,404,480 个训练局面折算。排除编译、捕获、日志、存档、评测等开销。每个模型与搜索预算单独排序，按双图评测、训练时搜索图与 17 份棋谱共存估算显存，低于初始可用量的 85% 才考虑。在最短时间的 103% 内优先选估计显存较小的组合。可填当前 CU/小时看同等工作量的费用估计。实际显存还受缓存、碎片和框架工作区影响。
+- **用于训练**。把选定的 `preset`、`games`、`simulations`、`batch_size` 填进训练 Notebook。默认每轮更新步数为 `max(1, round(games * 150 / 108 * 256 / batch_size))`，命令行可用 `--steps` 覆盖。改变并行数也改变每轮训练量、回放容量及每次调整贴目前的样本量。仅在 128 盘时，360 轮刚好等于上述对局量。先短训核对整轮吞吐、显存和换色评测，再决定训练预算。
+
+原 GNN 的逐块分析仍可用 `python -m python.rl.tensor_profile --output artifacts/tensor/profile.json`。
+
+### 逐轮诊断
+
+`settings.json` 记录设备、框架与 `metrics_version=2`。完整结果和滚动存档中的 `metrics.jsonl` 均保留本次启动以来的逐轮记录。续训新段从恢复轮的下一轮开始。保留原有顶层指标，新增以下字段。
+
+| 字段 | 解释 |
+|---|---|
+| `fresh.first/middle/last` | 每局在首次可训练、可训练段中点及最后可训练的一手，使用更新前的模型重新预测。记录策略 KL、首选与搜索目标最大概率点的一致率、最大先验概率、胜负值幅度、MSE 和准确率。按行棋方视角计算，准确率只统计已判且非和棋的对局。无标签时为 null。搜索目标受探索噪声影响，一致率高低不能直接说明搜索提升了棋力。 |
+| `learner` | 实际抽样的训练局面数、策略交叉熵与目标熵、KL、已判样本胜负 MSE、双停样本归属 MSE 与分差误差（`score_mae` 按目数）、裁剪前梯度范数均值、最大值和超过 1 的更新比例。 |
+| `games_summary.all/normal/explore/random` | 手数分布、停着比例、首手及前八手多样性、双停目差。开局按原坐标统计，未合并对称。重复指落子前的棋色分布与行棋方至少三次相同，忽略块编号和劫禁，排除终局补齐。只供分析，不改规则。 |
+| `replay_rounds`、`forced_moves` | 当前回放轮数与本轮被排除的强制随机手数。 |
+| `training_samples_per_second`、`round_seconds`、`overhead_seconds` | 训练样本吞吐、本轮耗时及自弈和更新之外的耗时，均不含写盘和末轮评测。 |
+| `search_peak_mb`、`update_peak_mb` | CUDA 各阶段峰值分配量，单位 MiB，含常驻数据。 |
 
 ## 边长 5 的独立训练
 
@@ -32,7 +55,7 @@ python -m python.rl.tensor_train --baseline --side 5 --architecture transformer 
 
 将 150 个顶点分别作为 token。局部输入按中心、竖直边和两种斜边收集，棋盘外补零。位置编码使用真实平面坐标。每个训练样本从六种旋转及其镜像中抽一种，同步变换特征、合法点、策略和归属。停着位置与全局量不变。搜索和评测不做随机变换。旧版 GNN 的聚合对方向不敏感，保留原有训练方式。两套模型的对照也包含增强方式的差异。
 
-可在 Notebook 选择 `honeycomb`，或在命令行指定 `--architecture honeycomb` 使用原 96 通道、10 块 GNN。恢复旧 GNN 训练需明确选择相同架构。权重不跨架构载入。
+可在 Notebook 选择 `gnn`，或在命令行指定 `--architecture honeycomb` 使用原 96 通道、10 块 GNN。恢复旧 GNN 训练需明确选择相同架构。权重不跨架构载入。
 
 ### 和 KataGo 的输入差异
 

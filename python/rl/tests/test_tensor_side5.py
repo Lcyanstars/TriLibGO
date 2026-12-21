@@ -67,6 +67,7 @@ class SideFiveTests(unittest.TestCase):
             with ZipFile(checkpoint) as z:
                 self.assertEqual(json.loads(z.read("settings.json"))["iterations"], 2)
                 self.assertIn("optimizer_2.pt", z.namelist())
+                self.assertEqual(len(z.read("metrics.jsonl").splitlines()), 2)
             archive = shutil.make_archive(str(root / "run"), "zip", first)
             export(archive, root, [1, 2])
             for i, forced in [(1, [4] * 4), (2, [2] * 2)]:
@@ -88,3 +89,9 @@ class SideFiveTests(unittest.TestCase):
                 self.assertEqual(r["lr"], baseline_lr(i, 3))
                 self.assertGreaterEqual(r["policy_kl"], -1e-5)
                 self.assertIsNone(r["value_mse"])
+                self.assertEqual(r["learner"]["samples"], 8)
+                self.assertEqual(r["fresh"]["middle"]["samples"], 8)
+                self.assertIsNone(r["fresh"]["last"]["value_accuracy"])
+                self.assertEqual(r["games_summary"]["all"]["mean_plies"], 6)
+                self.assertEqual(r["forced_moves"], 48 - r["training_moves"])
+                self.assertGreaterEqual(r["overhead_seconds"], 0)

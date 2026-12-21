@@ -22,6 +22,7 @@ from .model import build_model
 from .tensor_game import TensorGame
 from .tensor_match import by_seat, checkpoint_match, color_results
 from .tensor_search import TensorSearch
+from .tensor_metrics import LearnerStats, fresh_predictions, game_summary
 
 
 class Chunk(NamedTuple):
@@ -163,10 +164,7 @@ def loss(model, game, chunk, indices, stats=None):
     liberty = 0. if output.liberty_logits is None else F.cross_entropy(
         output.liberty_logits, f.classes, reduction="none").mean(1)
     if stats is not None:
-        # Measure KL and value error on the very samples used for this update.
-        with torch.no_grad():
-            entropy = -(pi * pi.clamp_min(1e-20).log()).sum(1)
-            stats.add_(torch.stack(((policy - entropy).sum(), (known * value).sum(), known.sum())))
+        stats.record(policy, pi, known, value, terminal, ownership, score, output.score.detach() - margin)
     # Divide by the full batch. A batch with few reliable results should
     # contribute less terminal supervision, not amplify the surviving labels.
     return (policy + known * value + terminal * (0.5 * ownership + 0.25 * score) + 0.3 * liberty).mean()
@@ -187,7 +185,9 @@ def learn(game, model, optimizer, replay, steps, batch_size, stats=None):
         objective = loss(model, game, chunk, ids[step // len(samples)], stats)
         optimizer.zero_grad(set_to_none=True)
         objective.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)
+        norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)
+        if stats is not None:
+            stats.norms.append(norm.detach())
         optimizer.step()
         losses.append(objective.detach())
     return torch.stack(losses).mean()
@@ -345,7 +345,7 @@ def save_progress(path, directory, model, optimizer, metrics):
     temp = path.with_suffix(".tmp")
     with ZipFile(temp, "w") as archive:
         archive.writestr("settings.json", json.dumps(settings))
-        archive.writestr("metrics.jsonl", json.dumps(metrics) + "\n")
+        archive.write(directory / "metrics.jsonl", "metrics.jsonl")
         for key, obj in (("model", model), ("optimizer", optimizer)):
             buffer = BytesIO()
             torch.save(obj.state_dict(), buffer)
@@ -404,6 +404,8 @@ def run(args):
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / "settings.json").open("x", encoding="utf-8") as file:
         json.dump(dict(vars(args), model=vars(cfg), liberty_planes=game.liberty_planes,
+                       metrics_version=2, torch_version=torch.__version__, cuda_version=torch.version.cuda,
+                       gpu=torch.cuda.get_device_name(device) if device.type == "cuda" else None,
                        parameters=parameters, symmetry_count=len(model.symmetries) if hasattr(model, "symmetries") else 1,
                        opening_games={k: s.stop - s.start for k, s in groups.items()},
                        iterations=end_round, start_round=offset, komi=start_komi,
@@ -433,12 +435,25 @@ def run(args):
     for step in range(1, args.iterations + 1):
         iteration = offset + step
         model.eval()
-        start = time.perf_counter()
+        if device.type == "cuda" and args.baseline:
+            torch.cuda.reset_peak_memory_stats(device)
+        round_start = start = time.perf_counter()
         plan = opening_plan(iteration, args.curriculum_rounds)
         groups = opening_groups(args.games, args.mixed_openings, plan)
         chunk = collect(game, decide, args.games, horizon, args.mixed_openings, plan)
         sync(device)
         seconds = time.perf_counter() - start
+        if args.baseline:
+            if device.type == "cuda":
+                search_peak = torch.cuda.max_memory_allocated(device) / 2**20
+                reserved = torch.cuda.max_memory_reserved(device) / 2**20
+                torch.cuda.reset_peak_memory_stats(device)
+            fresh = fresh_predictions(search, chunk)
+            sync(device)
+            if device.type == "cuda":
+                diagnostics_peak = torch.cuda.max_memory_allocated(device) / 2**20
+                reserved = max(reserved, torch.cuda.max_memory_reserved(device) / 2**20)
+                torch.cuda.reset_peak_memory_stats(device)
         train_seconds, objective = 0., None
         if optimizer is not None:
             replay.append(chunk)
@@ -450,7 +465,7 @@ def run(args):
                     lr = baseline_lr(step, args.iterations, peak_lr)
                 optimizer.param_groups[0]["lr"] = lr
             start = time.perf_counter()
-            stats = torch.zeros(3, device=device) if args.baseline else None
+            stats = LearnerStats() if args.baseline else None
             loss_value = learn(game, model, optimizer, replay, args.steps, args.batch_size, stats)
             if args.fp16_search:
                 # Update in place: CUDA graph replays reference the same weight addresses.
@@ -458,6 +473,8 @@ def run(args):
             sync(device)
             train_seconds = time.perf_counter() - start
             objective = float(loss_value)
+        if args.baseline and device.type == "cuda":
+            update_peak = torch.cuda.max_memory_allocated(device) / 2**20
         moves = int((chunk.state[:, :, -3] < 2).sum())
         margin = chunk.ownership.sum(1) - chunk.komi
         known = chunk.terminal | chunk.certified
@@ -488,10 +505,14 @@ def run(args):
             training_moves = int(chunk.trainable.sum())
             available = chunk.trainable & known
             entropy = -(chunk.target * chunk.target.clamp_min(1e-20).log()).sum()
-            kl, squared_error, labels = stats.tolist()
+            learning = stats.summary(args.steps * args.batch_size)
+            if not math.isfinite(learning["grad_norm_max"]):
+                raise FloatingPointError(f"Nonfinite gradient norm in round {iteration}")
             metrics.update(lr=optimizer.param_groups[0]["lr"], training_moves=training_moves,
-                           policy_kl=kl / (args.steps * args.batch_size),
-                           value_mse=squared_error / labels if labels else None,
+                           policy_kl=learning["policy_kl"], value_mse=learning["value_mse"],
+                           learner=learning, fresh=fresh, games_summary=game_summary(chunk, groups),
+                           replay_rounds=len(replay), forced_moves=moves - training_moves,
+                           training_samples_per_second=learning["samples"] / train_seconds,
                            opening_games={k: s.stop - s.start for k, s in groups.items()},
                            random_plies=plan.random_plies if args.mixed_openings else 0,
                            explore_plies=plan.explore_plies if args.mixed_openings else 0,
@@ -505,6 +526,13 @@ def run(args):
                            peak_reserved_mb=torch.cuda.max_memory_reserved(device)/2**20,
                            budget_mb=budget/2**20, total_mb=total/2**20,
                            full_window_mb=full_window/2**20)
+            if args.baseline:
+                metrics.update(search_peak_mb=search_peak, update_peak_mb=update_peak,
+                               peak_allocated_mb=max(search_peak, diagnostics_peak, metrics["peak_allocated_mb"]),
+                               peak_reserved_mb=max(reserved, metrics["peak_reserved_mb"]))
+        if args.baseline:
+            metrics["round_seconds"] = time.perf_counter() - round_start
+            metrics["overhead_seconds"] = metrics["round_seconds"] - seconds - train_seconds
         print(json.dumps(metrics), flush=True)
         with (directory / "metrics.jsonl").open("a", encoding="utf-8") as file:
             file.write(json.dumps(metrics) + "\n")
@@ -561,6 +589,11 @@ def run(args):
             (directory / "matches.json").write_text(json.dumps(matches, indent=2), encoding="utf-8")
 
 
+def side5_steps(games, batch_size):
+    """Keep sampled positions per game stable when comparing learner batches."""
+    return max(1, round(games * 150 / 108 * 256 / batch_size))
+
+
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", default="cuda", choices=("cpu", "cuda"))
@@ -603,8 +636,9 @@ def arguments(argv=None):
         if options.side == 5:
             parser.set_defaults(channels=96, blocks=10, simulations=128, root_candidates=16,
                                 iterations=360, curriculum_rounds=360, games=128, komi=5.5)
-            games = parser.parse_known_args(argv)[0].games
-            parser.set_defaults(steps=max(1, round(games * 150 / 108)))
+            preset = parser.parse_known_args(argv)[0]
+            if preset.batch_size > 0:
+                parser.set_defaults(steps=side5_steps(preset.games, preset.batch_size))
     architecture = options.architecture or ("transformer" if options.baseline and options.side == 5 else "honeycomb")
     parser.set_defaults(architecture=architecture)
     if architecture == "transformer":

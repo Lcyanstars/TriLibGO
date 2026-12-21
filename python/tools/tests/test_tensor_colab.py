@@ -42,20 +42,31 @@ class TensorColabTests(unittest.TestCase):
         work = self.ns["work"]
         colab, ns = MagicMock(), {}
 
+        results = work / "results"
+        results.mkdir()
+        presets = []
+
         def launch(cmd, **kwargs):
-            self.assertIn("python.rl.tensor_profile", cmd)
+            self.assertIn("python.rl.tensor_sweep", cmd)
             self.assertNotIn("python.rl.tensor_train", cmd)
-            self.assertEqual(cmd[cmd.index("--batches") + 1:], ["128", "64", "256", "512"])
+            preset = cmd[cmd.index("--preset") + 1]
+            presets.append(preset)
+            self.assertEqual(cmd[cmd.index("--batches") + 1:], ["128", "64", "32", "256", "512"])
+            self.assertEqual(cmd[cmd.index("--simulations") + 1:cmd.index("--batches")], ["128", "64"])
             path = Path(cmd[cmd.index("--output") + 1])
-            row = dict(kind="baseline", live_per_s=128, games=128, simulations=128, ms=1000)
-            path.write_text(json.dumps(dict(sweep=[row], errors={}, padding=dict(saved_fraction=.2),
-                                            components=dict(mode="graph", median_ms=dict(total=1000, network=600)),
-                                            updates=dict(ms_per_step=40, breakdown_ms_per_step=dict(
-                                                forward_loss=10, backward=20, adamw=5, other=5)))))
+            row = dict(search_per_s=128, games=128, simulations=128, batch_size=256,
+                       hours=2, search_hours=1.5, update_hours=.5, steps=178, round_seconds=20,
+                       hours_for_360_rounds=2)
+            data = dict(preset=preset, device="test", search=[row], updates=[row], recommendations=[row],
+                        errors={}, padding=dict(saved_fraction=.2),
+                        components=dict(timing_ratio=1., median_ms=dict(total=1000, network=600)))
+            (path / f"{preset}.json").write_text(json.dumps(data))
+            (path / f"{preset}.csv").write_text("test")
             return proc_mock.return_value
 
         with patch.dict(sys.modules, {"google.colab": colab, "torch": self.ns["torch"]}), \
-                patch.object(tempfile, "mkdtemp", return_value=str(work)), \
+                patch.object(tempfile, "mkdtemp", side_effect=[str(work), str(results)]), \
+                patch("shutil.which", return_value=None), \
                 patch.object(subprocess, "Popen") as proc_mock, redirect_stdout(io.StringIO()):
             proc_mock.side_effect = launch
             proc = proc_mock.return_value.__enter__.return_value
@@ -64,12 +75,14 @@ class TensorColabTests(unittest.TestCase):
             for cell in notebook["cells"]:
                 if cell["cell_type"] == "code":
                     exec("".join(cell["source"]), ns)
-        for name in ("tensor_search", "tensor_profile", "tensor_train"):
+        self.assertEqual(presets, ["base", "small", "large", "gnn"])
+        for name in ("tensor_search", "tensor_profile", "tensor_train", "tensor_sweep", "tensor_metrics"):
             source = Path(f"python/rl/{name}.py")
             self.assertEqual((work / source).read_text(encoding="utf-8"), (root / source).read_text(encoding="utf-8"))
         with ZipFile(colab.files.download.call_args.args[0]) as z:
-            self.assertEqual(set(z.namelist()), {"profile.json", "run.log"})
-            self.assertEqual(z.read("run.log"), b"test log")
+            expected = {f"{name}.{ext}" for name in presets for ext in ("json", "csv")}
+            self.assertEqual(set(z.namelist()), expected | {"run.log"})
+            self.assertEqual(z.read("run.log"), b"test log" * 4)
 
     def test_side5_standalone_notebook(self):
         root = Path(__file__).resolve().parents[3]
@@ -102,12 +115,17 @@ class TensorColabTests(unittest.TestCase):
                                            opening_colors=dict.fromkeys(("normal", "explore", "random"), colors),
                                            komi=5.5, next_komi=5.5, unresolved_caps=128, value_mse=None,
                                            loss=5.5, policy_kl=0.1, positions_per_second=300,
+                                           fresh=dict(middle=dict(top1_agreement=.3, value_accuracy=None, decisive=0)),
+                                           learner=dict(grad_clip_fraction=.8),
+                                           games_summary=dict(all=dict(mean_plies=300, threefold_games=3)),
                                            peak_allocated_mb=400, peak_reserved_mb=500))]
             exec(cells["train"], ns)
             cmd = popen.call_args.args[0]
             self.assertEqual([cmd[cmd.index(k) + 1] for k in ("--side", "--games", "--iterations")],
                              ["5", "128", "20"])
             self.assertEqual(cmd[cmd.index("--architecture") + 1], "transformer")
+            self.assertEqual([cmd[cmd.index(k) + 1] for k in ("--channels", "--blocks", "--batch-size")],
+                             ["384", "5", "256"])
             self.assertEqual(cmd[cmd.index("--simulations") + 1], "128")
             self.assertIn("--fp16-search", cmd)
             self.assertNotIn("--continue-from", cmd)

@@ -103,7 +103,7 @@ def write_source(name, content):
     add("settings", settings)
     paths = ["python/__init__.py"] + ["python/rl/" + name + ".py" for name in
                                      ("__init__", "config", "topology", "model", "tensor_game",
-                                      "tensor_search", "tensor_kernels", "tensor_match", "tensor_train")]
+                                      "tensor_search", "tensor_kernels", "tensor_match", "tensor_metrics", "tensor_train")]
     for i, names in enumerate((paths[:4], paths[4:6], paths[6:])):
         source = [f"#@title 2.{i+1} · 写入源码（可展开查看）"]
         for name in names:
@@ -382,13 +382,17 @@ def standalone(root: Path):
 
 
 def build_side5(root: Path):
+    # Embed the benchmark presets without importing PyTorch on the packaging machine.
+    module = ast.parse((root / "python/rl/tensor_sweep.py").read_text(encoding="utf-8"))
+    presets = next(ast.literal_eval(node.value) for node in module.body
+                   if isinstance(node, ast.Assign) and node.targets[0].id == "PRESETS")
     notebook, sources, add = standalone(root)
     add("intro", """
 # 三气围棋 · 边长 5 Transformer
 
 选择 GPU 运行时后点「全部运行」。默认从零运行 **20 轮验证**，末轮与第 10 轮换色对战。验证通过后可加载结果包并把 stop_round 改到 360。选用 H100 时同样不需要安装依赖。
 
-默认 transformer 为 384 通道、5 个嵌套残差块，每块含 2 层 6 头注意力、二维可学习 RoPE 和 SwiGLU。训练样本随机旋转、镜像。选择 honeycomb 可对照原来的 96 通道 10 块 GNN。两者存档互不兼容。每轮 128 盘，每盘最多 300 手。每手默认 128 次模拟、最多 16 个候选。FP16 搜索，FP32 更新。初始黑贴白 5.5 目，只有正常组参与动态贴目。
+建议先用 TriLibGo_Side5_Profile.ipynb 测速。默认 base 为 384 通道、5 个嵌套残差块，每块含 2 层 6 头注意力、二维可学习 RoPE 和 SwiGLU。训练样本随机旋转、镜像。small 为 256 通道 3 块，large 为 512 通道 8 块，gnn 为原来的 96 通道 10 块 GNN。各档存档互不兼容。默认每轮 128 盘，每盘最多 300 手。每手默认 128 次模拟、最多 16 个候选。FP16 搜索，FP32 更新。初始黑贴白 5.5 目，只有正常组参与动态贴目。
 
 | 轮次 | 正常开局 | 加倍探索 | 均匀随机 |
 |---|---|---|---|
@@ -396,15 +400,17 @@ def build_side5(root: Path):
 | 121–240 | 50% | 25% 前 6 手 | 25% 前 2 手 |
 | 241 起 | 62.5% | 25% 前 4 手 | 12.5% 前 2 手 |
 
-表中的全部阶段按 360 轮计划执行，默认验证段只用第一阶段。续训时以恢复轮为评测对手。强制随机的手数不计算任何训练损失。每轮记录三组胜负、整体未定局、策略 KL、胜负均方误差与显存峰值。最后按末轮贴目换色评测。
+表中的全部阶段按 360 轮计划执行，默认验证段只用第一阶段。续训时以恢复轮为评测对手。强制随机的手数不计算任何训练损失。每轮记录三组胜负、整体未定局、策略 KL、胜负均方误差与显存峰值。另在 metrics.jsonl 记录更新前的分阶段预测、回放训练各项损失与梯度、开局多样性、重复局面和耗时。最后按末轮贴目换色评测。更改并行盘数会改变每轮对局量和回放池大小。训练步数随盘数与更新批量折算。
 
 **长任务建议启用 Drive 备份。** 默认只存当前运行时，运行时被回收会丢失临时文件。勾选 save_to_drive 后每 10 轮更新一次独立存档。下一段选择上传存档或完整结果包并调高 stop_round。开局、学习率按全程 360 轮计算。恢复权重、优化器和贴目，重新积累回放池。最终结果包仅含本段棋谱和评测。
 """, True)
     add("settings", """
 #@title 1 · 设备与训练设置
-games = 128 #@param [64, 128, 256] {type:"raw"}
-architecture = "transformer" #@param ["transformer", "honeycomb"]
-simulations = 128 #@param [128, 64] {type:"raw"}
+preset = "base" #@param ["base", "small", "large", "gnn"]
+games = 128 #@param [32, 64, 128, 256, 512, 1024] {type:"raw"}
+simulations = 128 #@param [64, 128, 256] {type:"raw"}
+batch_size = 256 #@param [128, 256, 512, 1024] {type:"raw"}
+architecture, channels, blocks = PRESET_TABLE[preset]
 stop_round = 20 #@param {type:"integer"}
 save_to_drive = False #@param {type:"boolean"}
 resume = "从零训练" #@param ["从零训练", "上传 ZIP", "指定 ZIP 路径"]
@@ -443,10 +449,10 @@ if previous:
     with ZipFile(previous) as z:
         cfg = json.loads(z.read("settings.json"))
         offset = cfg["iterations"]
-        expected = (5, 384) if architecture == "transformer" else (10, 96)
+        expected = (blocks, channels)
         if (cfg["side"] != 5 or cfg["model"]["architecture"] != architecture
                 or (cfg["blocks"], cfg["model"]["channels"]) != expected):
-            raise ValueError("存档与当前架构不匹配，请检查 architecture 和棋盘边长。")
+            raise ValueError("存档与当前架构不匹配，请检查 preset 和棋盘边长。")
 if stop_round <= offset or (offset == 0 and stop_round < 2):
     raise ValueError("请将 stop_round 设为大于已有轮数的目标轮次，从零训练至少两轮。")
 print(torch.cuda.get_device_name(0), torch.__version__)
@@ -456,13 +462,14 @@ def write_source(name, content):
     p = work / name
     p.parent.mkdir(exist_ok=True, parents=True)
     p.write_text(content, encoding="utf-8")
-""")
+""".replace("PRESET_TABLE", repr(presets)))
     notebook["cells"].extend(sources)
     add("train", r'''
 #@title 3 · 训练与同预算评测
 output = Path(tempfile.mkdtemp(prefix="run_", dir=work))
 cmd = [sys.executable, "-u", "-m", "python.rl.tensor_train", "--device", "cuda",
        "--baseline", "--side", "5", "--architecture", architecture, "--simulations", str(simulations),
+       "--channels", str(channels), "--blocks", str(blocks), "--batch-size", str(batch_size),
        "--search-backend", "triton", "--verify-search",
        "--fp16-search", "--games", str(games), "--iterations", str(stop_round-offset),
        "--checkpoint", str(checkpoint), "--output", str(output)]
@@ -488,7 +495,7 @@ with (output / "run.log").open("w", encoding="utf-8") as log, subprocess.Popen(
                 continue
             m = json.loads(line)
             i = m["iteration"]
-            times.append(m["training_seconds"] + m["selfplay_seconds"])
+            times.append(m.get("round_seconds", m["training_seconds"] + m["selfplay_seconds"]))
             eta = sum(times[-5:]) / len(times[-5:]) * (stop_round-i) / 3600
             groups = m["opening_colors"]
             rates = "  ".join(f"{label} {groups[key]['games']} 盘 黑 {pct(groups[key]['black_win_rate'])} 白 {pct(groups[key]['white_win_rate'])}"
@@ -497,7 +504,11 @@ with (output / "run.log").open("w", encoding="utf-8") as log, subprocess.Popen(
             print(f"第 {i}/{stop_round} 轮  贴目 {m['komi']:g} → {m['next_komi']:g}  {rates}  未定 {m['unresolved_caps']}\n"
                   f"损失 {m['loss']:.3f}  策略 KL {m['policy_kl']:.3f}  胜负 MSE {round(mse, 3) if mse is not None else '暂无'}  "
                   f"{m['positions_per_second']:.1f} 手/秒  分配/预留峰值 {m['peak_allocated_mb']:.0f}/{m['peak_reserved_mb']:.0f} MiB  "
-                  f"预计剩余训练 {eta:.2f} 小时（不含评测）", flush=True)
+                  f"预计剩余训练 {eta:.2f} 小时（不含评测与存档）", flush=True)
+            mid, board = m["fresh"]["middle"], m["games_summary"]["all"]
+            print(f"中盘策略首选一致 {pct(mid['top1_agreement'])}  胜负预测正确 {pct(mid['value_accuracy'])}（{mid['decisive']} 盘）  "
+                  f"梯度裁剪 {pct(m['learner']['grad_clip_fraction'])}  平均 {board['mean_plies']:.1f} 手  "
+                  f"三次重复 {board['threefold_games']} 盘  自弈 {m['selfplay_seconds']:.1f}s  更新 {m['training_seconds']:.1f}s", flush=True)
     except BaseException:
         proc.terminate()
         raise
@@ -513,7 +524,7 @@ print(f"训练与评测共 {elapsed / 60:.1f} 分钟")
 ''')
     add("download", """
 #@title 4 · 下载本段完整结果
-archive = shutil.make_archive(str(work / f"TriLibGo_tensor_s5_{architecture}_{offset+1}_{stop_round}_{output.name}"), "zip", output)
+archive = shutil.make_archive(str(work / f"TriLibGo_tensor_s5_{preset}_{offset+1}_{stop_round}_{output.name}"), "zip", output)
 if save_to_drive:
     shutil.copy2(archive, backup)
 files.download(archive)
@@ -522,96 +533,113 @@ files.download(archive)
 
 
 def build_profile(root: Path):
-    """An isolated GPU benchmark with the exact trainer sources and no training run."""
+    """H100 configuration sweep, with each model in its own process."""
     notebook, sources, add = standalone(root)
     add("intro", """
-# 三气围棋 · 边长 5 性能测试
+# 三气围棋 · 边长 5 · H100 选型
 
-此性能测试仅用于原版 GNN。验证 Transformer 请打开 TriLibGo_Side5.ipynb。选择 GPU 运行时后点「全部运行」。不需要训练包，不会启动自对弈训练。最后自动下载测试 ZIP。请保留日志和 JSON，方便比较各项开销。
+选择 H100 后全部运行。不需要训练包，不启动正式训练。默认先测 Base，再测 Small、Large 和旧 GNN。只想测主力模型时选 base。结果会逐项写入本地，最后打包下载。若中途手动停止，可直接运行第 4 步下载已有结果。
 
-* 主测试沿用 96 通道、10 个残差块、16 个候选、FP16 推理、Triton 和 CUDA Graph。先测 128 盘 × 128 次模拟，再比较 64、128、256、512 盘和两种搜索预算。每档单独预热，显示中位数，峰值显存不含训练回放池。
-* 固定随机权重、合法局面和根噪声。各档共用相同的前若干个局面，混合开局、中盘与后期。全活棋吞吐可用于比较配置，实际训练还会有已结束棋局。另测 96 盘活棋与补齐到 128 盘的差别。
-* 搜索分项用独立计时的副本，和正常搜索核对动作与策略。若图内计时不可用，单独标记普通执行的结果。残差块各项独立测量，不能和搜索分项相加。
-* 更新耗时在临时模型上用合成标签测量。输出仅用于估算成本，不评价棋力。图捕获和预热不计入稳态耗时。
+| 模型 | 主干宽度 | 外层块 | 每块注意力层 |
+|---|---:|---:|---:|
+| base | 384 | 5 | 2 |
+| small | 256 | 3 | 2 |
+| large | 512 | 8 | 2 |
+| gnn | 96 | 10 | 0 |
+
+每个模型使用同一批合法局面与根噪声。默认逐档测 **32 / 64 / 128 / 256 / 512 盘 × 每手 64 / 128 次模拟**，根候选数 16。FP16 搜索、Triton、CUDA Graph。FP32 更新单独测批量 128 / 256 / 512 / 1024，使用临时模型与合成标签。可额外启用 1024 盘和 256 次模拟。每档先预热，比较稳态中位数。
+
+按相同的 46,080 盘、300 手固定调度、16,404,480 次抽样折算搜索和更新时长。排除图捕获、评测、存档及开销波动。合计为估算，不能说明棋力或保证显存足够。不同模型和搜索预算分别列出建议。仅按运行时资源面板中的每小时费率填写 cu_per_hour，留 0 跳过费用估计。
 """, True)
     add("settings", """
-#@title 1 · 确认 GPU
+#@title 1 · 设备与测试范围
+models = "all" #@param ["all", "transformers", "base", "small", "large", "gnn"]
 repeats = 3 #@param [3, 5, 7] {type:"raw"}
-include_512 = True #@param {type:"boolean"}
+include_1024_games = False #@param {type:"boolean"}
+include_256_simulations = False #@param {type:"boolean"}
+cu_per_hour = 0.0 #@param {type:"number"}
 import json, shutil, subprocess, sys, tempfile
 from pathlib import Path
 from google.colab import files
 import torch
-
 if not torch.cuda.is_available():
     raise RuntimeError("请切换到 GPU 运行时。")
 print(torch.cuda.get_device_name(0), torch.__version__, torch.version.cuda)
 work = Path(tempfile.mkdtemp(prefix="s5_profile_", dir="/content"))
-output = work / "results"
-output.mkdir()
 def write_source(name, content):
     path = work / name
     path.parent.mkdir(exist_ok=True, parents=True)
     path.write_text(content, encoding="utf-8")
 """)
     notebook["cells"].extend(sources)
-    code = (root / "python/rl/tensor_profile.py").read_text(encoding="utf-8")
-    add("profile-source", "#@title 2.4 · 写入计时代码\n"
-        f"write_source('python/rl/tensor_profile.py', r'''{code}''')")
+    code = ["#@title 2.4 · 写入计时代码"]
+    for name in ("tensor_profile", "tensor_sweep"):
+        path = f"python/rl/{name}.py"
+        code.append(f"write_source({path!r}, r'''{(root / path).read_text(encoding='utf-8')}''')")
+    add("profile-source", "\n".join(code))
     notebook["cells"][-1]["metadata"]["cellView"] = "form"
     add("measure", """
-#@title 3 · 性能测试
-report = output / "profile.json"
-report.unlink(missing_ok=True)
-cmd = [sys.executable, "-u", "-m", "python.rl.tensor_profile", "--output", str(report),
-       "--repeats", str(repeats), "--batches", "128", "64", "256"]
-if include_512:
-    cmd.append("512")
-with (output / "run.log").open("w", encoding="utf-8") as log, subprocess.Popen(
-        cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, encoding="utf-8", errors="replace") as proc:
-    try:
-        for line in proc.stdout:
-            print(line, end="", flush=True)
-            log.write(line)
-            log.flush()
-    except BaseException:
-        proc.terminate()
-        raise
-    status = proc.wait()
-if status:
-    print("测试中断，日志与已完成的部分会一起下载。")
+#@title 3 · H100 分组测速
+output = Path(tempfile.mkdtemp(prefix="results_", dir=work))
+presets = {"all": ["base","small","large","gnn"], "transformers": ["base","small","large"]}.get(models, [models])
+batches = ["128", "64", "32", "256", "512"] + (["1024"] if include_1024_games else [])
+sims = ["128", "64"] + (["256"] if include_256_simulations else [])
+print("结果目录", output)
+with (output / "run.log").open("w", encoding="utf-8") as log:
+    for preset in presets:
+        cmd = [sys.executable, "-u", "-m", "python.rl.tensor_sweep", "--output", str(output),
+               "--preset", preset, "--repeats", str(repeats), "--simulations", *sims, "--batches", *batches]
+        monitor = None
+        try:
+            if shutil.which("nvidia-smi"):
+                try:
+                    monitor = subprocess.Popen(["nvidia-smi", "--format=csv,nounits", "--loop-ms=500",
+                        "--query-gpu=timestamp,name,utilization.gpu,utilization.memory,memory.used,memory.total,power.draw,clocks.sm",
+                        "--filename=" + str(output / (preset + "_gpu.csv"))], stderr=log)
+                except OSError as exc:
+                    print("GPU 监控不可用", exc)
+            with subprocess.Popen(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  text=True, encoding="utf-8", errors="replace") as proc:
+                try:
+                    for line in proc.stdout:
+                        print(line, end="", flush=True)
+                        log.write(line)
+                        log.flush()
+                except BaseException:
+                    proc.terminate()
+                    raise
+                if proc.wait():
+                    print(preset, "未完整执行，继续下一组。请查看日志。")
+        finally:
+            if monitor is not None:
+                monitor.terminate()
+                monitor.wait()
 """)
     add("results", """
 #@title 4 · 汇总与下载
-archive = shutil.make_archive(str(work / f"TriLibGo_{work.name}"), "zip", output)
+archive = shutil.make_archive(str(work / f"TriLibGo_{work.name}_{output.name}"), "zip", output)
 print("结果包", archive)
 files.download(archive)
-if report.exists():
+print("每个模型和预算单独比较。过滤估算显存超过启动时可用量 85% 的组合，在最快 3% 以内优先省显存。")
+for report in sorted(output.glob("*.json")):
     data = json.loads(report.read_text())
-    base = data["sweep"][0]
-    print("  盘数   模拟   毫秒/批    活棋手/秒   相对吞吐    与基准同招率")
-    for r in data["sweep"]:
-        if r["kind"] in ("live", "baseline"):
-            print(f"{r['games']:>6} {r['simulations']:>6} {r['ms']:>10.2f} {r['live_per_s']:>11.1f} "
-                  f"{r['live_per_s']/base['live_per_s']:>9.2f}× {r.get('agreement', 1):>12.1%}")
+    print(data["preset"], data["device"], "完成搜索档数", len(data["search"]), "更新档数", len(data["updates"]))
     if data.get("components"):
         timing = data["components"]
         row = timing["median_ms"]
-        print("分项计时模式", timing["mode"], "计时总耗时 / 正常耗时", round(row["total"]/base["ms"], 3))
-        for key, name in [("network","网络推理"), ("features","规则与特征"), ("step","落子"),
-                          ("terminal","终局算分"), ("selection","树选叶"), ("other","树维护、回传及其余")]:
-            print(f"{name}  {row.get(key, 0):.2f} ms  {row.get(key, 0)/row['total']:.1%}")
+        print(f"基准网络推理占搜索 {row['network']/row['total']:.1%}，插入计时后的耗时比 {timing['timing_ratio']:.3f}")
     if data.get("padding"):
-        print(f"同样的 96 盘活棋，去掉 32 盘已结束棋局后，单批时间减少 {data['padding']['saved_fraction']:.1%}")
-    if data.get("updates"):
-        step = data["updates"]["breakdown_ms_per_step"]
-        print(f"FP32 每步分项  前向与损失 {step['forward_loss']:.2f} ms  反向传播 {step['backward']:.2f} ms  "
-              f"AdamW {step['adamw']:.2f} ms  采样、裁剪及其余 {step['other']:.2f} ms")
-        print(f"按基准配置估算每轮搜索 {base['ms']*300/1000:.1f} 秒，178 步更新 {data['updates']['ms_per_step']*178/1000:.1f} 秒。")
-        print("估算不含收集棋谱、最终算分、存档及评测。")
+        print(f"移除 25% 已结束棋局节省 {data['padding']['saved_fraction']:.1%}")
+    for r in data["recommendations"]:
+        cost = f"  约 {cu_per_hour*r['hours']:.1f} CU" if cu_per_hour > 0 else ""
+        print(f"{r['simulations']} 次模拟  {r['games']} 盘  更新批量 {r['batch_size']}  "
+              f"{r['search_per_s']:.1f} 手/秒  搜索 {r['search_hours']:.2f} h + 更新 {r['update_hours']:.2f} h"
+              f"  等量合计 {r['hours']:.2f} h{cost}  |  按此盘数每轮更新 {r['steps']} 步，"
+              f"约 {r['round_seconds']:.1f} 秒/轮，360 轮约 {r['hours_for_360_rounds']:.2f} h")
+    if not data["recommendations"]:
+        print("没有满足余量条件的完整组合，请查看分项数据。")
     if data["errors"]:
-        print("以下项目遇到异常，详情见 JSON", list(data["errors"]))
+        print("异常项目", list(data["errors"]))
 """)
     return notebook
 

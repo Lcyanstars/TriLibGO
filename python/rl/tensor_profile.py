@@ -171,9 +171,8 @@ def update_probe(game, model, state, target, repeats, steps, batch_size):
     known = torch.ones(len(state), device=state.device, dtype=torch.bool)
     chunk = train.Chunk(state[None], target[None], owner, known, ~known,
                         target.argmax(1)[None], game.device_komi.clone(), known[None])
-    stats = torch.zeros(3, device=state.device)
     def update():
-        return train.learn(game, model, opt, [chunk], steps, batch_size, stats)
+        return train.learn(game, model, opt, [chunk], steps, batch_size, train.LearnerStats())
     if not torch.isfinite(update()):
         raise RuntimeError("Nonfinite training loss")
     samples = timed_calls(state.device, update, repeats)

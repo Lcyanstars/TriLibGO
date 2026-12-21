@@ -384,9 +384,11 @@ def standalone(root: Path):
 def build_side5(root: Path):
     notebook, sources, add = standalone(root)
     add("intro", """
-# 三气围棋 · 边长 5
+# 三气围棋 · 边长 5 Transformer
 
-选择 GPU 运行时后点「全部运行」。默认从零训练至第 360 轮，128 盘并行，150 个落点，每盘上限 300 手。96 通道、10 个残差块，每手 128 次模拟，根节点最多 16 个候选。FP16 搜索，FP32 更新。初始黑贴白 5.5 目，只有正常组参与动态贴目。
+选择 GPU 运行时后点「全部运行」。默认从零运行 **20 轮验证**，末轮与第 10 轮换色对战。验证通过后可加载结果包并把 stop_round 改到 360。选用 H100 时同样不需要安装依赖。
+
+默认 transformer 为 384 通道、5 个嵌套残差块，每块含 2 层 6 头注意力、二维可学习 RoPE 和 SwiGLU。训练样本随机旋转、镜像。选择 honeycomb 可对照原来的 96 通道 10 块 GNN。两者存档互不兼容。每轮 128 盘，每盘最多 300 手。每手默认 128 次模拟、最多 16 个候选。FP16 搜索，FP32 更新。初始黑贴白 5.5 目，只有正常组参与动态贴目。
 
 | 轮次 | 正常开局 | 加倍探索 | 均匀随机 |
 |---|---|---|---|
@@ -394,14 +396,16 @@ def build_side5(root: Path):
 | 121–240 | 50% | 25% 前 6 手 | 25% 前 2 手 |
 | 241 起 | 62.5% | 25% 前 4 手 | 12.5% 前 2 手 |
 
-强制随机的手数不计算任何训练损失。每轮记录三组胜负、整体未定局、策略 KL、胜负均方误差与显存峰值。最后按末轮贴目换色评测。
+表中的全部阶段按 360 轮计划执行，默认验证段只用第一阶段。续训时以恢复轮为评测对手。强制随机的手数不计算任何训练损失。每轮记录三组胜负、整体未定局、策略 KL、胜负均方误差与显存峰值。最后按末轮贴目换色评测。
 
-**长任务建议启用 Drive 备份。** 默认只存当前运行时，运行时被回收会丢失临时文件。勾选 save_to_drive 后每 10 轮更新一次独立存档。要分段跑，可将 stop_round 设为 60，下一次选择上传存档或完整结果包并调高 stop_round。开局、学习率按全程 360 轮计算。恢复权重、优化器和贴目，重新积累回放池。最终结果包仅含本段棋谱和评测。
+**长任务建议启用 Drive 备份。** 默认只存当前运行时，运行时被回收会丢失临时文件。勾选 save_to_drive 后每 10 轮更新一次独立存档。下一段选择上传存档或完整结果包并调高 stop_round。开局、学习率按全程 360 轮计算。恢复权重、优化器和贴目，重新积累回放池。最终结果包仅含本段棋谱和评测。
 """, True)
     add("settings", """
 #@title 1 · 设备与训练设置
 games = 128 #@param [64, 128, 256] {type:"raw"}
-stop_round = 360 #@param {type:"integer"}
+architecture = "transformer" #@param ["transformer", "honeycomb"]
+simulations = 128 #@param [128, 64] {type:"raw"}
+stop_round = 20 #@param {type:"integer"}
 save_to_drive = False #@param {type:"boolean"}
 resume = "从零训练" #@param ["从零训练", "上传 ZIP", "指定 ZIP 路径"]
 resume_path = "" #@param {type:"string"}
@@ -439,8 +443,10 @@ if previous:
     with ZipFile(previous) as z:
         cfg = json.loads(z.read("settings.json"))
         offset = cfg["iterations"]
-        if (cfg["side"], cfg["blocks"], cfg["model"]["channels"]) != (5, 10, 96):
-            raise ValueError("请使用此版本边长 5 的存档。")
+        expected = (5, 384) if architecture == "transformer" else (10, 96)
+        if (cfg["side"] != 5 or cfg["model"]["architecture"] != architecture
+                or (cfg["blocks"], cfg["model"]["channels"]) != expected):
+            raise ValueError("存档与当前架构不匹配，请检查 architecture 和棋盘边长。")
 if stop_round <= offset or (offset == 0 and stop_round < 2):
     raise ValueError("请将 stop_round 设为大于已有轮数的目标轮次，从零训练至少两轮。")
 print(torch.cuda.get_device_name(0), torch.__version__)
@@ -456,7 +462,8 @@ def write_source(name, content):
 #@title 3 · 训练与同预算评测
 output = Path(tempfile.mkdtemp(prefix="run_", dir=work))
 cmd = [sys.executable, "-u", "-m", "python.rl.tensor_train", "--device", "cuda",
-       "--baseline", "--side", "5", "--search-backend", "triton", "--verify-search",
+       "--baseline", "--side", "5", "--architecture", architecture, "--simulations", str(simulations),
+       "--search-backend", "triton", "--verify-search",
        "--fp16-search", "--games", str(games), "--iterations", str(stop_round-offset),
        "--checkpoint", str(checkpoint), "--output", str(output)]
 if previous:
@@ -506,7 +513,7 @@ print(f"训练与评测共 {elapsed / 60:.1f} 分钟")
 ''')
     add("download", """
 #@title 4 · 下载本段完整结果
-archive = shutil.make_archive(str(work / f"TriLibGo_tensor_s5_{offset+1}_{stop_round}_{output.name}"), "zip", output)
+archive = shutil.make_archive(str(work / f"TriLibGo_tensor_s5_{architecture}_{offset+1}_{stop_round}_{output.name}"), "zip", output)
 if save_to_drive:
     shutil.copy2(archive, backup)
 files.download(archive)
@@ -520,7 +527,7 @@ def build_profile(root: Path):
     add("intro", """
 # 三气围棋 · 边长 5 性能测试
 
-选择 GPU 运行时后点「全部运行」。不需要训练包，不会启动自对弈训练。最后自动下载测试 ZIP。请保留日志和 JSON，方便比较各项开销。
+此性能测试仅用于原版 GNN。验证 Transformer 请打开 TriLibGo_Side5.ipynb。选择 GPU 运行时后点「全部运行」。不需要训练包，不会启动自对弈训练。最后自动下载测试 ZIP。请保留日志和 JSON，方便比较各项开销。
 
 * 主测试沿用 96 通道、10 个残差块、16 个候选、FP16 推理、Triton 和 CUDA Graph。先测 128 盘 × 128 次模拟，再比较 64、128、256、512 盘和两种搜索预算。每档单独预热，显示中位数，峰值显存不含训练回放池。
 * 固定随机权重、合法局面和根噪声。各档共用相同的前若干个局面，混合开局、中盘与后期。全活棋吞吐可用于比较配置，实际训练还会有已结束棋局。另测 96 盘活棋与补齐到 128 盘的差别。

@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import inspect
-from math import sqrt
+from math import cos, pi, sin, sqrt
 
 import torch
 from torch import nn
+import torch.nn.functional as F
 
 from .config import ModelConfig, input_planes_for_history
 from .topology import BoardTopology
@@ -326,37 +327,20 @@ class HoneycombBlock(nn.Module):
         return x + self.update(torch.cat((local, neighbors, context), dim=-1))
 
 
-class HoneycombNet(nn.Module):
-    """Graph policy-value network with the same input and export contract as the CNN."""
+class VertexNet(nn.Module):
+    """Shared vertex heads for the graph and attention backbones."""
 
-    def __init__(self, cfg: ModelConfig, *, liberty_planes: bool = False) -> None:
+    def __init__(self, cfg: ModelConfig):
         super().__init__()
         self.board_side = cfg.board_side
         self.global_feature_count = cfg.global_feature_count
-        topology = BoardTopology(cfg.board_side)
-        self.vertex_count = topology.vertex_count
-        adjacency = torch.zeros(self.vertex_count, self.vertex_count)
-        for vertex, neighbors in enumerate(topology.adjacency):
-            adjacency[vertex, neighbors] = 1
-        self.register_buffer("adjacency", adjacency)
-        width = cfg.channels
-        extra = 6 if liberty_planes else 0
-        self.stem = nn.Linear(input_planes_for_history(cfg.input_history) + extra, width)
-        self.global_encoder = nn.Linear(self.global_feature_count, width, bias=False)
-        self.blocks = nn.ModuleList(HoneycombBlock(width) for _ in range(cfg.residual_blocks))
-        self.norm = nn.LayerNorm(width)
+        self.vertex_count = BoardTopology(cfg.board_side).vertex_count
+
+    def _init_heads(self, width, liberty_planes):
         self.policy = nn.Linear(width, 1)
         self.ownership = nn.Linear(width, 1)
         self.liberties = None if liberty_planes else nn.Linear(width, 7)
         self.pooled = nn.Sequential(nn.Linear(width, width), nn.SiLU(), nn.Linear(width, 3))
-
-    def _encode(self, x: torch.Tensor, global_features: torch.Tensor | None) -> torch.Tensor:
-        features = self.stem(x.transpose(1, 2))
-        if global_features is not None:
-            features = features + self.global_encoder(global_features).unsqueeze(1)
-        for block in self.blocks:
-            features = block(features, self.adjacency)
-        return self.norm(features)
 
     def policy_value(self, x: torch.Tensor, global_features: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Inference head for tree search. Skip spatial training targets."""
@@ -377,13 +361,143 @@ class HoneycombNet(nn.Module):
         )
 
 
-PolicyModel = PolicyValueNet | HoneycombNet
+class HoneycombNet(VertexNet):
+    architecture = "honeycomb"
+
+    def __init__(self, cfg: ModelConfig, *, liberty_planes: bool = False) -> None:
+        super().__init__(cfg)
+        topology = BoardTopology(cfg.board_side)
+        adjacency = torch.zeros(self.vertex_count, self.vertex_count)
+        for vertex, neighbors in enumerate(topology.adjacency):
+            adjacency[vertex, neighbors] = 1
+        self.register_buffer("adjacency", adjacency)
+        width = cfg.channels
+        extra = 6 if liberty_planes else 0
+        self.stem = nn.Linear(input_planes_for_history(cfg.input_history) + extra, width)
+        self.global_encoder = nn.Linear(self.global_feature_count, width, bias=False)
+        self.blocks = nn.ModuleList(HoneycombBlock(width) for _ in range(cfg.residual_blocks))
+        self.norm = nn.LayerNorm(width)
+        self._init_heads(width, liberty_planes)
+
+    def _encode(self, x: torch.Tensor, global_features: torch.Tensor | None) -> torch.Tensor:
+        features = self.stem(x.transpose(1, 2))
+        if global_features is not None:
+            features = features + self.global_encoder(global_features).unsqueeze(1)
+        for block in self.blocks:
+            features = block(features, self.adjacency)
+        return self.norm(features)
 
 
-def build_model(cfg: ModelConfig) -> PolicyModel:
+class RotaryTransformerLayer(nn.Module):
+    """Pre-norm attention with a learned 2D wave vector for each rotary pair."""
+
+    def __init__(self, width: int):
+        super().__init__()
+        self.heads = width // 32
+        self.attn_norm = nn.RMSNorm(width, eps=1e-5)
+        self.qkv = nn.Linear(width, 3 * width, bias=False)
+        self.frequency = nn.Parameter(torch.randn(2, self.heads * 16) * 0.5)
+        self.projection = nn.Linear(width, width, bias=False)
+        self.ffn_norm = nn.RMSNorm(width, eps=1e-5)
+        hidden = 64 * round((8 * width / 3) / 64)
+        self.gate_up = nn.Linear(width, 2 * hidden, bias=False)
+        self.down = nn.Linear(hidden, width, bias=False)
+
+    def forward(self, x, xy):
+        batch, n, width = x.shape
+        phase = (xy @ self.frequency).view(1, n, self.heads, 16)
+        c, s = phase.cos(), phase.sin()
+
+        def rotate(t):
+            a, b = t.chunk(2, dim=-1)
+            return torch.cat((a * c - b * s, b * c + a * s), dim=-1).transpose(1, 2)
+
+        qkv = self.qkv(self.attn_norm(x)).view(batch, n, 3, self.heads, 32)
+        q, k, v = qkv.unbind(2)
+        ctx = F.scaled_dot_product_attention(rotate(q), rotate(k), v.transpose(1, 2))
+        x = x + self.projection(ctx.transpose(1, 2).reshape(batch, n, width))
+        gate, up = self.gate_up(self.ffn_norm(x)).chunk(2, dim=-1)
+        return x + self.down(F.silu(gate) * up)
+
+
+class TransformerBottleneck(nn.Module):
+    def __init__(self, width: int):
+        super().__init__()
+        inner = width // 2
+        self.compress = nn.Sequential(nn.RMSNorm(width, eps=1e-5), nn.Linear(width, inner, bias=False))
+        self.layers = nn.ModuleList(RotaryTransformerLayer(inner) for _ in range(2))
+        self.expand = nn.Sequential(nn.RMSNorm(inner, eps=1e-5), nn.Linear(inner, width, bias=False))
+
+    def forward(self, x, xy):
+        y = self.compress(x)
+        for layer in self.layers:
+            y = layer(y, xy)
+        return x + self.expand(y)
+
+
+def honeycomb_geometry(board: BoardTopology):
+    """Gather the center and three edge axes, padding missing neighbors with N."""
+    n = board.vertex_count
+    slots = torch.full((n, 4), n, dtype=torch.long)
+    for i, p in enumerate(board.positions):
+        slots[i, 0] = i
+        for j in board.adjacency[i]:
+            q = board.positions[j]
+            dx, dy = q.x - p.x, q.y - p.y
+            axis = 1 if abs(dx) < 0.5 else (2 if dx * dy > 0 else 3)
+            slots[i, axis] = j
+    xy = torch.tensor([(p.x, p.y) for p in board.positions], dtype=torch.float32)
+    # Each permutation is an output-to-input mapping. The pass index stays fixed.
+    lookup = {(round(p.x, 5), round(p.y, 5)): i for i, p in enumerate(board.positions)}
+    permutations = []
+    for reflection in (1, -1):
+        for turn in range(6):
+            c, s = cos(turn * pi / 3), sin(turn * pi / 3)
+            permutations.append([
+                lookup[round(c * p.x - s * p.y, 5), round(reflection * (s * p.x + c * p.y), 5)]
+                for p in board.positions
+            ] + [n])
+    return xy, slots.flatten(), torch.tensor(permutations)
+
+
+class HoneycombTransformer(VertexNet):
+    architecture = "transformer"
+
+    def __init__(self, cfg: ModelConfig, *, liberty_planes: bool = False):
+        super().__init__(cfg)
+        width = cfg.channels
+        if width < 64 or width % 64:
+            raise ValueError("Transformer channels must be a positive multiple of 64")
+        xy, slots, symmetries = honeycomb_geometry(BoardTopology(cfg.board_side))
+        self.register_buffer("xy", xy, persistent=False)
+        self.register_buffer("slots", slots, persistent=False)
+        self.register_buffer("symmetries", symmetries, persistent=False)
+        inputs = input_planes_for_history(cfg.input_history) + (6 if liberty_planes else 0)
+        self.stem = nn.Linear(4 * inputs, width)
+        self.global_encoder = nn.Linear(self.global_feature_count, width, bias=False)
+        self.blocks = nn.ModuleList(TransformerBottleneck(width) for _ in range(cfg.residual_blocks))
+        self.norm = nn.RMSNorm(width, eps=1e-5)
+        self._init_heads(width, liberty_planes)
+
+    def _encode(self, x, global_features):
+        sites = F.pad(x, (0, 1)).transpose(1, 2).index_select(1, self.slots)
+        features = self.stem(sites.reshape(len(x), self.vertex_count, -1))
+        if global_features is not None:
+            features = features + self.global_encoder(global_features).unsqueeze(1)
+        for block in self.blocks:
+            features = block(features, self.xy)
+        return self.norm(features)
+
+
+PolicyModel = PolicyValueNet | VertexNet
+
+
+def build_model(cfg: ModelConfig, *, liberty_planes: bool = False) -> PolicyModel:
     architecture = str(getattr(cfg, "architecture", "conv2d_resnet")).strip().lower()
     if architecture == "honeycomb":
-        return HoneycombNet(cfg)
+        return HoneycombNet(cfg, liberty_planes=liberty_planes)
+    if architecture == "transformer":
+        return HoneycombTransformer(cfg, liberty_planes=liberty_planes)
     if architecture == "conv2d_resnet":
         return PolicyValueNet(cfg)
     if architecture == "global_pool_resnet":

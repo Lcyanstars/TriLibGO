@@ -18,7 +18,7 @@ from torch import Tensor
 import torch.nn.functional as F
 
 from .config import ModelConfig, action_size_for_side
-from .model import HoneycombNet
+from .model import build_model
 from .tensor_game import TensorGame
 from .tensor_match import by_seat, checkpoint_match, color_results
 from .tensor_search import TensorSearch
@@ -133,17 +133,29 @@ def collect(game, decide, batch, horizon, mixed_openings=False, plan=OpeningPlan
                  game.device_komi.clone(), trainable)
 
 
+def transform_samples(f, pi, owner, permutation):
+    """Transform encoded planes and spatial labels together. The last action is pass."""
+    points = permutation[:, :-1]
+    planes = f.planes.gather(2, points[:, None].expand_as(f.planes))
+    f = f._replace(planes=planes, legal=f.legal.gather(1, permutation),
+                   classes=f.classes.gather(1, points), liberties=f.liberties.gather(1, points))
+    return f, pi.gather(1, permutation), owner.gather(1, points)
+
+
 def loss(model, game, chunk, indices, stats=None):
     s = chunk.state.flatten(0, 1)[indices]
     rows = indices % chunk.state.size(1)
     f = game.features(s, chunk.komi)
+    pi = chunk.target.flatten(0, 1)[indices]
+    owner = chunk.ownership[rows]
+    if model.training and hasattr(model, "symmetries"):
+        choice = torch.randint(len(model.symmetries), (len(s),), device=s.device)
+        f, pi, owner = transform_samples(f, pi, owner, model.symmetries[choice])
     output = model(f.planes, f.globals)
     logits = output.policy_logits.masked_fill(~f.legal, -1e9)
-    pi = chunk.target.flatten(0, 1)[indices]
     policy = -(pi * F.log_softmax(logits, dim=1)).sum(1)
     terminal = chunk.terminal[rows].float()
     known = (chunk.terminal[rows] | chunk.certified[rows]).float()
-    owner = chunk.ownership[rows]
     margin = (owner.sum(1) - chunk.komi) * s[:, -4]
     value = (output.value - margin.sign()).square()
     ownership = (output.ownership - owner * s[:, -4, None]).square().mean(1)
@@ -310,6 +322,8 @@ def load_baseline(archive, model, optimizer):
         iteration = last["iteration"]
         if not settings.get("baseline") or iteration != settings["iterations"] or iteration < 1:
             raise ValueError("Expected a completed tensor baseline")
+        if settings.get("model", {}).get("architecture", "honeycomb") != model.architecture:
+            raise ValueError("Checkpoint architecture does not match the network")
         if (settings["side"] != model.board_side or settings["blocks"] != len(model.blocks)
                 or settings.get("model", {}).get("channels", model.stem.out_features) != model.stem.out_features):
             raise ValueError("Checkpoint side, width or block count does not match the network")
@@ -359,10 +373,13 @@ def run(args):
         raise ValueError("Baseline requires training, >=2 rounds, games divisible by four and >=5 plies")
     if not args.baseline and (args.auto_komi or args.continue_from or args.mixed_openings):
         raise ValueError("Auto komi, continuation and mixed openings require --baseline")
-    cfg = ModelConfig(architecture="honeycomb", board_side=args.side, channels=args.channels, residual_blocks=args.blocks,
+    cfg = ModelConfig(architecture=args.architecture, board_side=args.side, channels=args.channels,
+                      residual_blocks=args.blocks,
                       global_feature_count=9 if args.baseline else 8,
                       action_size=action_size_for_side(args.side))
-    model = HoneycombNet(cfg, liberty_planes=args.baseline).to(device).eval()
+    model = build_model(cfg, liberty_planes=args.baseline).to(device).eval()
+    parameters = sum(p.numel() for p in model.parameters())
+    print(f"architecture={args.architecture} parameters={parameters:,}", flush=True)
     optimizer = None if args.throughput else torch.optim.AdamW(model.parameters(), lr=3e-4, weight_decay=1e-4)
     offset, restored = 0, False
     if args.continue_from:
@@ -387,6 +404,7 @@ def run(args):
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / "settings.json").open("x", encoding="utf-8") as file:
         json.dump(dict(vars(args), model=vars(cfg), liberty_planes=game.liberty_planes,
+                       parameters=parameters, symmetry_count=len(model.symmetries) if hasattr(model, "symmetries") else 1,
                        opening_games={k: s.stop - s.start for k, s in groups.items()},
                        iterations=end_round, start_round=offset, komi=start_komi,
                        optimizer_restored=restored, peak_lr=peak_lr if args.baseline else None,
@@ -547,6 +565,8 @@ def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", default="cuda", choices=("cpu", "cuda"))
     parser.add_argument("--baseline", action="store_true", help="Train and evaluate the tensor self-play baseline.")
+    parser.add_argument("--architecture", choices=("honeycomb", "transformer"),
+                        help="Side-5 baseline defaults to Transformer, other modes to the original GNN.")
     parser.add_argument("--blocks", type=int, default=4)
     parser.add_argument("--channels", type=int, default=64)
     parser.add_argument("--root-candidates", type=int, choices=(8, 16), default=8)
@@ -585,6 +605,10 @@ def arguments(argv=None):
                                 iterations=360, curriculum_rounds=360, games=128, komi=5.5)
             games = parser.parse_known_args(argv)[0].games
             parser.set_defaults(steps=max(1, round(games * 150 / 108)))
+    architecture = options.architecture or ("transformer" if options.baseline and options.side == 5 else "honeycomb")
+    parser.set_defaults(architecture=architecture)
+    if architecture == "transformer":
+        parser.set_defaults(channels=384, blocks=5)
     return parser.parse_args(argv)
 
 

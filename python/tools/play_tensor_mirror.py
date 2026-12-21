@@ -9,7 +9,7 @@ from zipfile import ZipFile
 import torch
 
 from python.rl.config import ModelConfig
-from python.rl.model import HoneycombNet
+from python.rl.model import build_model
 from python.rl.tensor_game import TensorGame
 from python.rl.tensor_search import TensorSearch
 from python.tools.export_tensor_replays import replay_rows, write_rows
@@ -20,7 +20,7 @@ def mirror(archive, output, komis, openings=6, seed=73019, iteration=None):
     with ZipFile(archive) as z:
         cfg = json.loads(z.read("settings.json"))
         iteration = iteration or cfg["iterations"]
-        model = HoneycombNet(ModelConfig(**cfg["model"]), liberty_planes=cfg["liberty_planes"])
+        model = build_model(ModelConfig(**cfg["model"]), liberty_planes=cfg["liberty_planes"])
         weights = torch.load(BytesIO(z.read(f"model_{iteration}.pt")), map_location="cpu", weights_only=True)
         model.load_state_dict(weights)
         model.eval()

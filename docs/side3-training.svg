@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 864" width="1060" height="864" role="img" aria-labelledby="title desc">
+<title id="title">边长三自对弈训练概览</title><desc id="desc">每五轮为一组，显示黑贴白的目数、已判局黑白胜率、训练损失和目标熵、未判局占比。</desc>
+<rect width="1060" height="864" rx="16" fill="#f8fafc"/>
+<g font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="15">
+<text x="36" y="42" fill="#17344a" font-size="26" text-anchor="start" font-weight="700">边长 3   /   240 轮自对弈</text>
+<text x="1024" y="40" fill="#486074" font-size="16" text-anchor="end" font-weight="400">每 5 轮合并为 1 组，含 1,280 盘</text>
+<text x="306" y="82" fill="#067771" font-size="16" text-anchor="middle" font-weight="600">R1 – R120     从零训练</text>
+<text x="780" y="82" fill="#375eac" font-size="16" text-anchor="middle" font-weight="600">R121 – R240     恢复权重，重建优化器和回放池</text>
+<text x="34" y="118" fill="#17344a" font-size="18" text-anchor="start" font-weight="600">黑贴白的目数</text>
+<rect x="94" y="133" width="912" height="112" fill="#fff"/>
+<text x="83" y="250.0" fill="#486074" font-size="14" text-anchor="end" font-weight="400">0</text>
+<path d="M94 245.0 L1006 245.0" stroke="#d5e0e8" stroke-width="1" stroke-dasharray="none"/>
+<text x="83" y="194.0" fill="#486074" font-size="14" text-anchor="end" font-weight="400">7</text>
+<path d="M94 189.0 L1006 189.0" stroke="#d5e0e8" stroke-width="1" stroke-dasharray="none"/>
+<text x="83" y="138.0" fill="#486074" font-size="14" text-anchor="end" font-weight="400">14</text>
+<path d="M94 133.0 L1006 133.0" stroke="#d5e0e8" stroke-width="1" stroke-dasharray="none"/>
+<path d="M550.0 133 L550.0 245" stroke="#81929f" stroke-width="1" stroke-dasharray="5 4"/>
+<polyline points="94,225.0 113,225.0 113,225.0 132,225.0 132,225.0 151,225.0 151,225.0 170,225.0 170,225.0 189,225.0 189,233.0 208,233.0 208,225.0 227,225.0 227,225.0 246,225.0 246,225.0 265,225.0 265,217.0 284,217.0 284,209.0 303,209.0 303,201.0 322,201.0 322,193.0 341,193.0 341,185.0 360,185.0 360,177.0 379,177.0 379,169.0 398,169.0 398,161.0 417,161.0 417,161.0 436,161.0 436,169.0 455,169.0 455,169.0 474,169.0 474,161.0 493,161.0 493,169.0 512,169.0 512,169.0 531,169.0 531,169.0 550,169.0 550,169.0 569,169.0 569,161.0 588,161.0 588,161.0 607,161.0 607,161.0 626,161.0 626,161.0 645,161.0 645,153.0 664,153.0 664,153.0 683,153.0 683,145.0 702,145.0 702,145.0 721,145.0 721,153.0 740,153.0 740,145.0 759,145.0 759,153.0 778,153.0 778,145.0 797,145.0 797,153.0 816,153.0 816,145.0 835,145.0 835,153.0 854,153.0 854,145.0 873,145.0 873,153.0 892,153.0 892,145.0 911,145.0 911,153.0 930,153.0 930,145.0 949,145.0 949,153.0 968,153.0 968,145.0 987,145.0 987,153.0 1006,153.0" stroke="#17344a" fill="none" stroke-linejoin="round" stroke-width="2.8"/>
+<text x="34" y="294" fill="#17344a" font-size="18" text-anchor="start" font-weight="600">已判局胜率</text>
+<rect x="94" y="309" width="912" height="112" fill="#fff"/>
+<text x="83" y="426.0" fill="#486074" font-size="14" text-anchor="end" font-weight="400">0%</text>
+<path d="M94 421.0 L1006 421.0" stroke="#d5e0e8" stroke-width="1" stroke-dasharray="none"/>
+<text x="83" y="370.0" fill="#486074" font-size="14" text-anchor="end" font-weight="400">50%</text>
+<path d="M94 365.0 L1006 365.0" stroke="#d5e0e8" stroke-width="1" stroke-dasharray="none"/>
+<text x="83" y="314.0" fill="#486074" font-size="14" text-anchor="end" font-weight="400">100%</text>
+<path d="M94 309.0 L1006 309.0" stroke="#d5e0e8" stroke-width="1" stroke-dasharray="none"/>
+<path d="M550.0 309 L550.0 421" stroke="#81929f" stroke-width="1" stroke-dasharray="5 4"/>
+<text x="755" y="294" fill="#17344a" font-size="15" text-anchor="start" font-weight="600">● 黑棋</text>
+<polyline points="103.5,360.59 122.5,367.26 141.5,368.99 160.5,366.97 179.5,371.23 198.5,358.19 217.5,369.98 236.5,359.58 255.5,355.0 274.5,356.32 293.5,346.0 312.5,335.06 331.5,346.76 350.5,337.54 369.5,342.11 388.5,342.75 407.5,362.6 426.5,373.2 445.5,360.69 464.5,356.12 483.5,390.41 502.5,369.49 521.5,367.57 540.5,359.47 559.5,352.61 578.5,365.27 597.5,365.92 616.5,367.06 635.5,358.29 654.5,359.95 673.5,347.84 692.5,369.22 711.5,378.54 730.5,355.89 749.5,386.71 768.5,350.92 787.5,399.44 806.5,353.65 825.5,410.68 844.5,353.55 863.5,412.84 882.5,347.98 901.5,414.62 920.5,345.69 939.5,415.54 958.5,341.85 977.5,416.59 996.5,333.26" stroke="#17344a" fill="none" stroke-linejoin="round" stroke-width="2.8"/>
+<text x="878" y="294" fill="#af501c" font-size="15" text-anchor="start" font-weight="600">● 白棋</text>
+<polyline points="103.5,369.41 122.5,362.74 141.5,361.01 160.5,363.03 179.5,358.77 198.5,371.81 217.5,360.02 236.5,370.42 255.5,375.0 274.5,373.68 293.5,384.0 312.5,394.94 331.5,383.24 350.5,392.46 369.5,387.89 388.5,387.25 407.5,367.4 426.5,356.8 445.5,369.31 464.5,373.88 483.5,339.59 502.5,360.51 521.5,362.43 540.5,370.53 559.5,377.39 578.5,364.73 597.5,364.08 616.5,362.94 635.5,371.71 654.5,370.05 673.5,382.16 692.5,360.78 711.5,351.46 730.5,374.11 749.5,343.29 768.5,379.08 787.5,330.56 806.5,376.35 825.5,319.32 844.5,376.45 863.5,317.16 882.5,382.02 901.5,315.38 920.5,384.31 939.5,314.46 958.5,388.15 977.5,313.41 996.5,396.74" stroke="#af501c" fill="none" stroke-linejoin="round" stroke-width="2.8"/>
+<text x="34" y="470" fill="#17344a" font-size="18" text-anchor="start" font-weight="600">训练指标</text>
+<rect x="94" y="485" width="912" height="112" fill="#fff"/>
+<text x="83" y="602.0" fill="#486074" font-size="14" text-anchor="end" font-weight="400">0</text>
+<path d="M94 597.0 L1006 597.0" stroke="#d5e0e8" stroke-width="1" stroke-dasharray="none"/>
+<text x="83" y="552.22" fill="#486074" font-size="14" text-anchor="end" font-weight="400">2</text>
+<path d="M94 547.22 L1006 547.22" stroke="#d5e0e8" stroke-width="1" stroke-dasharray="none"/>
+<text x="83" y="502.44" fill="#486074" font-size="14" text-anchor="end" font-weight="400">4</text>
+<path d="M94 497.44 L1006 497.44" stroke="#d5e0e8" stroke-width="1" stroke-dasharray="none"/>
+<path d="M550.0 485 L550.0 597" stroke="#81929f" stroke-width="1" stroke-dasharray="5 4"/>
+<text x="755" y="470" fill="#375eac" font-size="15" text-anchor="start" font-weight="600">● 总损失</text>
+<polyline points="103.5,504.22 122.5,507.23 141.5,508.74 160.5,510.62 179.5,512.71 198.5,514.27 217.5,516.1 236.5,517.28 255.5,518.3 274.5,519.72 293.5,521.41 312.5,523.67 331.5,526.39 350.5,529.64 369.5,533.39 388.5,536.18 407.5,539.13 426.5,541.37 445.5,543.31 464.5,544.59 483.5,546.39 502.5,547.99 521.5,549.13 540.5,549.23 559.5,545.89 578.5,547.78 597.5,548.58 616.5,549.35 635.5,550.54 654.5,550.32 673.5,551.54 692.5,551.44 711.5,553.41 730.5,555.28 749.5,556.93 768.5,557.84 787.5,559.02 806.5,560.15 825.5,562.45 844.5,563.22 863.5,564.18 882.5,564.34 901.5,564.17 920.5,564.59 939.5,564.86 958.5,565.16 977.5,565.6 996.5,565.89" stroke="#375eac" fill="none" stroke-linejoin="round" stroke-width="2.8"/>
+<text x="878" y="470" fill="#067771" font-size="15" text-anchor="start" font-weight="600">● 搜索目标熵</text>
+<polyline points="103.5,531.73 122.5,532.28 141.5,533.45 160.5,533.13 179.5,533.76 198.5,534.43 217.5,534.3 236.5,535.87 255.5,537.46 274.5,537.87 293.5,541.46 312.5,543.56 331.5,547.6 350.5,551.89 369.5,555.36 388.5,559.01 407.5,562.12 426.5,563.28 445.5,563.69 464.5,565.66 483.5,567.31 502.5,568.3 521.5,569.15 540.5,566.99 559.5,566.43 578.5,568.54 597.5,570.44 616.5,570.69 635.5,571.98 654.5,570.38 673.5,572.08 692.5,573.15 711.5,574.56 730.5,574.29 749.5,576.27 768.5,575.66 787.5,578.43 806.5,575.13 825.5,579.32 844.5,575.42 863.5,577.73 882.5,576.48 901.5,577.13 920.5,575.64 939.5,577.18 958.5,575.77 977.5,577.18 996.5,576.1" stroke="#067771" fill="none" stroke-linejoin="round" stroke-width="2.8"/>
+<text x="34" y="646" fill="#17344a" font-size="18" text-anchor="start" font-weight="600">达到手数上限仍未判定的比例</text>
+<rect x="94" y="661" width="912" height="112" fill="#fff"/>
+<text x="83" y="778.0" fill="#486074" font-size="14" text-anchor="end" font-weight="400">0%</text>
+<path d="M94 773.0 L1006 773.0" stroke="#d5e0e8" stroke-width="1" stroke-dasharray="none"/>
+<text x="83" y="740.67" fill="#486074" font-size="14" text-anchor="end" font-weight="400">5%</text>
+<path d="M94 735.67 L1006 735.67" stroke="#d5e0e8" stroke-width="1" stroke-dasharray="none"/>
+<text x="83" y="703.33" fill="#486074" font-size="14" text-anchor="end" font-weight="400">10%</text>
+<path d="M94 698.33 L1006 698.33" stroke="#d5e0e8" stroke-width="1" stroke-dasharray="none"/>
+<text x="83" y="666.0" fill="#486074" font-size="14" text-anchor="end" font-weight="400">15%</text>
+<path d="M94 661.0 L1006 661.0" stroke="#d5e0e8" stroke-width="1" stroke-dasharray="none"/>
+<path d="M550.0 661 L550.0 773" stroke="#81929f" stroke-width="1" stroke-dasharray="5 4"/>
+<polyline points="103.5,729.25 122.5,749.67 141.5,754.92 160.5,740.92 179.5,749.67 198.5,746.17 217.5,747.33 236.5,749.67 255.5,747.92 274.5,741.5 293.5,750.25 312.5,750.83 331.5,740.92 350.5,747.33 369.5,748.5 388.5,742.67 407.5,733.33 426.5,735.67 445.5,746.75 464.5,747.33 483.5,739.75 502.5,731.58 521.5,738.0 540.5,740.92 559.5,748.5 578.5,740.33 597.5,733.33 616.5,740.92 635.5,736.83 654.5,738.0 673.5,732.75 692.5,746.75 711.5,735.67 730.5,721.67 749.5,740.92 768.5,701.25 787.5,741.5 806.5,708.25 825.5,747.92 844.5,717.0 863.5,746.75 882.5,728.67 901.5,753.75 920.5,708.25 939.5,756.67 958.5,716.42 977.5,752.0 996.5,715.83" stroke="#af501c" fill="none" stroke-linejoin="round" stroke-width="2.8"/>
+<text x="94.0" y="801" fill="#486074" font-size="14" text-anchor="middle" font-weight="400">起点</text>
+<text x="208.0" y="801" fill="#486074" font-size="14" text-anchor="middle" font-weight="400">30</text>
+<text x="322.0" y="801" fill="#486074" font-size="14" text-anchor="middle" font-weight="400">60</text>
+<text x="436.0" y="801" fill="#486074" font-size="14" text-anchor="middle" font-weight="400">90</text>
+<text x="550.0" y="801" fill="#486074" font-size="14" text-anchor="middle" font-weight="400">120</text>
+<text x="664.0" y="801" fill="#486074" font-size="14" text-anchor="middle" font-weight="400">150</text>
+<text x="778.0" y="801" fill="#486074" font-size="14" text-anchor="middle" font-weight="400">180</text>
+<text x="892.0" y="801" fill="#486074" font-size="14" text-anchor="middle" font-weight="400">210</text>
+<text x="1006.0" y="801" fill="#486074" font-size="14" text-anchor="middle" font-weight="400">240</text>
+<text x="36" y="842" fill="#486074" font-size="15" text-anchor="start" font-weight="400">轮次按累计训练轮数标注。自对弈同时改变了贴目和双方模型，黑白胜率只描述当时的训练分布。</text>
+</g></svg>

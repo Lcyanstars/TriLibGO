@@ -18,7 +18,10 @@ from python.tools.export_tensor_replays import export
 class SideFiveTests(unittest.TestCase):
     def test_defaults_and_phase_boundaries(self):
         opts = arguments(["--baseline", "--side", "5", "--output", "unused"])
-        self.assertEqual((opts.channels, opts.blocks, opts.root_candidates, opts.simulations), (96, 10, 16, 128))
+        self.assertEqual(opts.architecture, "transformer")
+        self.assertEqual((opts.channels, opts.blocks, opts.root_candidates, opts.simulations), (384, 5, 16, 128))
+        gnn = arguments(["--baseline", "--side", "5", "--architecture", "honeycomb", "--output", "unused"])
+        self.assertEqual((gnn.channels, gnn.blocks), (96, 10))
         self.assertEqual((opts.games, opts.steps, opts.iterations, opts.curriculum_rounds), (128, 178, 360, 360))
         self.assertEqual([opening_plan(i, 360) for i in (1, 120, 121, 240, 241, 360)],
                          [(0.5, 4, 8)] * 2 + [(0.25, 2, 6)] * 2 + [(0.125, 2, 4)] * 2)
@@ -52,7 +55,8 @@ class SideFiveTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, redirect_stdout(io.StringIO()):
             root = Path(temp)
             checkpoint = root / "latest.zip"
-            common = ["--baseline", "--side", "5", "--device", "cpu", "--games", "8",
+            common = ["--baseline", "--side", "5", "--architecture", "honeycomb",
+                      "--device", "cpu", "--games", "8",
                       "--horizon", "6", "--steps", "1", "--batch-size", "8", "--blocks", "1",
                       "--channels", "8", "--simulations", "64", "--curriculum-rounds", "3",
                       "--checkpoint", str(checkpoint)]

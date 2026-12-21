@@ -12,7 +12,7 @@ from zipfile import ZipFile
 import torch
 
 from python.rl.config import ModelConfig, action_size_for_side
-from python.rl.model import HoneycombNet
+from python.rl.model import build_model
 from python.rl.tensor_game import TensorGame
 from python.rl.tensor_search import TensorSearch
 from python.rl.tensor_train import live_positions, sync
@@ -116,7 +116,7 @@ def main():
         shape = (ModelConfig(**cfg["model"]) if "model" in cfg else
                  ModelConfig(architecture="honeycomb", board_side=side, channels=64,
                              residual_blocks=4, action_size=action_size_for_side(side)))
-        model = HoneycombNet(shape, liberty_planes=game.liberty_planes)
+        model = build_model(shape, liberty_planes=game.liberty_planes)
         model.load_state_dict(torch.load(BytesIO(archive.read(f"model_{iteration}.pt")),
                                          map_location="cpu", weights_only=True))
         trajectories = []

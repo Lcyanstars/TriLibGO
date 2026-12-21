@@ -2,7 +2,9 @@
 
 这是独立实验入口，保留原来的 CPU / 单卡混合训练。训练规则为禁自杀、简单劫、前 8 手禁停、双停数面积，输入固定 2 帧。张量没有对批内的棋局或搜索树逐一做 Python 调用。Python 驱动固定轮数、手数和树深度循环，默认用 CUDA Graph 重放单次决策。在 CPU 可执行同一算法作验证。没有多卡同步或自动续训。
 
-## 边长 5 的性能测试
+[边长 3 参数、240 轮训练曲线与评测](side3-training.md) · [边长 5 Transformer 验证 Notebook](../python/rl/TriLibGo_Side5.ipynb)
+
+## 边长 5 原版 GNN 的性能测试
 
 将 [TriLibGo_Side5_Profile.ipynb](../python/rl/TriLibGo_Side5_Profile.ipynb) 上传到 Colab，选 GPU 后全部运行。无需上传训练包。结果 ZIP 包含 `profile.json` 和 `run.log`。本机也可以直接运行以下命令。
 
@@ -16,13 +18,29 @@ FP32 更新使用临时副本和合成标签。结果适合比较速度，不能
 
 ## 边长 5 的独立训练
 
-将 [TriLibGo_Side5.ipynb](../python/rl/TriLibGo_Side5.ipynb) 上传到 Colab，选择 GPU 运行时并全部运行。它内嵌 Python 源码，从零训练新模型。边长 3 的 R240 权重、GUI 和训练入口保持独立。也可以在装有 CUDA、PyTorch 和 Triton 的机器上从仓库根目录运行同一配置。
+将 [TriLibGo_Side5.ipynb](../python/rl/TriLibGo_Side5.ipynb) 上传到 Colab，选择 GPU 运行时并全部运行。它内嵌 Python 源码，默认从零训练 Transformer 到 R20，并以 R10 为对手换色评测。边长 3 的 R240 权重、GUI 和训练入口保持独立。也可以在装有 CUDA、PyTorch 和 Triton 的机器上从仓库根目录运行同一配置。
 
 ```bash
-python -m python.rl.tensor_train --baseline --side 5 --search-backend triton --fp16-search --verify-search --checkpoint artifacts/tensor/s5/latest.zip --output artifacts/tensor/s5/run1
+python -m python.rl.tensor_train --baseline --side 5 --architecture transformer --iterations 20 --search-backend triton --fp16-search --verify-search --checkpoint artifacts/tensor/s5/latest.zip --output artifacts/tensor/s5/run1
 ```
 
-棋盘有 150 个落点，每盘上限 300 手。网络采用 96 通道和 10 个残差块。根节点依次保留 16、8、4、2 个候选，每阶段给存活的每个候选追加 2、4、8、16 次模拟，每手共 128 次。搜索使用 FP16 网络，树统计和训练使用 FP32。默认每轮 128 盘，训练 178 步，每批 256 个局面，从最近 16 轮采样。360 轮共 46,080 盘。128 盘是首次试跑的设置，Notebook 会逐轮显示实际吞吐、显存峰值和预计剩余训练时间。
+命令行省略 `--iterations` 时，边长 5 基线默认跑满 360 轮。验证段沿用 360 轮的学习率与开局计划。R20 的换色结果用于检查训练能否起步，不能直接与旧 GNN 的换色胜率比较。完整对照须固定开局、贴目、训练量与搜索预算，并将双方模型直接换色对战。还要单独记录训练用时和每手延迟。
+
+### Transformer 主干
+
+参考 [KataGo 的嵌套瓶颈与 Transformer](https://github.com/lightvector/KataGo/blob/master/docs/NetworkArchitectures.md#transformer-block)。主干宽度 384，5 个外层残差块，每块将通道压至 192，经过 2 层注意力再恢复到 384。每层 6 头，每头 32 维，使用预归一化 RMSNorm、可学习的二维 RoPE 和宽度 512 的 SwiGLU。默认总参数量 5,342,021。PyTorch 的 scaled_dot_product_attention 按运行时选择实现。
+
+将 150 个顶点分别作为 token。局部输入按中心、竖直边和两种斜边收集，棋盘外补零。位置编码使用真实平面坐标。每个训练样本从六种旋转及其镜像中抽一种，同步变换特征、合法点、策略和归属。停着位置与全局量不变。搜索和评测不做随机变换。旧版 GNN 的聚合对方向不敏感，保留原有训练方式。两套模型的对照也包含增强方式的差异。
+
+可在 Notebook 选择 `honeycomb`，或在命令行指定 `--architecture honeycomb` 使用原 96 通道、10 块 GNN。恢复旧 GNN 训练需明确选择相同架构。权重不跨架构载入。
+
+### 和 KataGo 的输入差异
+
+当前两套基线使用相同的 12 个棋盘平面与 9 个全局量，详见 [R240 报告](side3-training.md)。KataGo 的 Transformer 模型版本 17 沿用 [V7 编码](https://github.com/lightvector/KataGo/blob/master/cpp/neuralnet/modelversion.cpp)，有 [22 个平面与 19 个全局量](https://github.com/lightvector/KataGo/blob/master/cpp/neuralnet/nninputs.h)。[V7 特征实现](https://github.com/lightvector/KataGo/blob/master/cpp/neuralnet/nninputs.cpp#L2173) 包含最多五手着手及停着记录、劫禁点、征子、依规则计算的区域及终局阶段信息。气数按一、二、恰好三气分层。三气围棋将双方棋块分别分为一、二、至少三气，显式提供合法落点、前一盘面、六类棋块数量占比和当前执色。棋块编号仅用于规则计算。
+
+### 搜索与训练
+
+棋盘有 150 个落点，每盘上限 300 手。根节点依次保留 16、8、4、2 个候选，每阶段给存活的每个候选追加 2、4、8、16 次模拟，每手共 128 次。搜索使用 FP16 网络，树统计和训练使用 FP32。默认每轮 128 盘，训练 178 步，每批 256 个局面，从最近 16 轮采样。360 轮共 46,080 盘。128 盘是首次试跑的设置，Notebook 会逐轮显示实际吞吐、显存峰值和预计剩余训练时间。
 
 | 轮次 | 正常带噪搜索 | 开局 Gumbel 噪声加倍 | 均匀随机落子 |
 | --- | --- | --- | --- |
@@ -32,7 +50,7 @@ python -m python.rl.tensor_train --baseline --side 5 --search-backend triton --f
 
 随机组只在指定手数内从合法落点均匀采样，这些手从所有训练目标中剔除。后续的搜索着法正常训练。默认初始黑贴白 5.5 目，这是试验起点。第 11 轮起只用正常组的结果校准贴目。按组查看黑白胜率和未定盘数，避免把开局比例变化误读为棋力变化。策略 KL 和胜负均方误差来自训练抽样。实力比较用同贴目、同开局的换色评测。连续跑满 360 轮时以第 120 轮为对手，续训时以恢复的模型为对手。
 
-长任务建议勾选 `save_to_drive`。每 10 轮和本段结束时更新 `latest.zip`，默认只保存在运行时本地。要分段运行，可先设 `stop_round = 60`，下一段选择上传 ZIP 或指定路径，将目标调到更高的绝对轮次。命令行使用 `--continue-from artifacts/tensor/s5/latest.zip`、新的 `--output` 目录和表示**追加轮数**的 `--iterations`。恢复模型、AdamW 和贴目，开局与学习率继续按全程轮次计算。回放池和贴目统计窗口重新积累。滚动存档只供续训，分析棋谱请保留每段完成后下载的完整 ZIP。
+长任务建议勾选 `save_to_drive`。每 10 轮和本段结束时更新 `latest.zip`，默认只保存在运行时本地。要分段运行，可先保留默认 `stop_round = 20`，下一段选择上传 ZIP 或指定路径，将目标调到更高的绝对轮次。命令行使用 `--continue-from artifacts/tensor/s5/latest.zip`、新的 `--output` 目录和表示**追加轮数**的 `--iterations`。恢复模型、AdamW 和贴目，开局与学习率继续按全程轮次计算。回放池和贴目统计窗口重新积累。滚动存档只供续训，分析棋谱请保留每段完成后下载的完整 ZIP。
 
 ## 边长 3 的 Colab 验证
 

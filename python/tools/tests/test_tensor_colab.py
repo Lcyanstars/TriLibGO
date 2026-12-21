@@ -106,7 +106,9 @@ class TensorColabTests(unittest.TestCase):
             exec(cells["train"], ns)
             cmd = popen.call_args.args[0]
             self.assertEqual([cmd[cmd.index(k) + 1] for k in ("--side", "--games", "--iterations")],
-                             ["5", "128", "360"])
+                             ["5", "128", "20"])
+            self.assertEqual(cmd[cmd.index("--architecture") + 1], "transformer")
+            self.assertEqual(cmd[cmd.index("--simulations") + 1], "128")
             self.assertIn("--fp16-search", cmd)
             self.assertNotIn("--continue-from", cmd)
             exec(cells["download"], ns)

@@ -4,9 +4,11 @@
 
 [边长 3 参数、240 轮训练曲线与评测](side3-training.md) · [边长 5 Transformer 验证 Notebook](../python/rl/TriLibGo_Side5.ipynb)
 
-## 边长 5 的 H100 选型
+## 边长 5 的 GPU 选型
 
-把 [TriLibGo_Side5_Profile.ipynb](../python/rl/TriLibGo_Side5_Profile.ipynb) 上传到 Colab，选 H100 后全部运行。无需训练包。默认依次启动四个独立进程，使用相同的局面池与根噪声。也可选 `models=base` 单独测主力模型。命令行单组示例如下。
+[A100 40 GB 实测数据与短训配置](side5-a100.md)
+
+把 [TriLibGo_Side5_Profile.ipynb](../python/rl/TriLibGo_Side5_Profile.ipynb) 上传到 Colab，选择可用的 GPU 后全部运行。以结果 JSON 中的设备名为准。无需训练包。默认依次启动四个独立进程，使用相同的局面池与根噪声。也可选 `models=base` 单独测主力模型。命令行单组示例如下。
 
 ```bash
 python -m python.rl.tensor_sweep --preset base --output artifacts/tensor/h100 --batches 128 64 32 256 512 --simulations 128 64 --update-batches 128 256 512 1024 --repeats 3

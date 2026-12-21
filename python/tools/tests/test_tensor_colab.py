@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 from zipfile import ZipFile
 
-from python.tools.package_tensor_colab import build, build_side5
+from python.tools.package_tensor_colab import build, build_profile, build_side5
 
 
 class TensorColabTests(unittest.TestCase):
@@ -34,6 +34,42 @@ class TensorColabTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[3]
         notebook = json.loads((root / "python/rl/TriLibGo_Tensor.ipynb").read_text(encoding="utf-8"))
         self.assertEqual(notebook, build(root), "Run python python/tools/package_tensor_colab.py")
+
+    def test_profile_notebook_collects_results_without_running_training(self):
+        root = Path(__file__).resolve().parents[3]
+        notebook = json.loads((root / "python/rl/TriLibGo_Side5_Profile.ipynb").read_text(encoding="utf-8"))
+        self.assertEqual(notebook, build_profile(root))
+        work = self.ns["work"]
+        colab, ns = MagicMock(), {}
+
+        def launch(cmd, **kwargs):
+            self.assertIn("python.rl.tensor_profile", cmd)
+            self.assertNotIn("python.rl.tensor_train", cmd)
+            self.assertEqual(cmd[cmd.index("--batches") + 1:], ["128", "64", "256", "512"])
+            path = Path(cmd[cmd.index("--output") + 1])
+            row = dict(kind="baseline", live_per_s=128, games=128, simulations=128, ms=1000)
+            path.write_text(json.dumps(dict(sweep=[row], errors={}, padding=dict(saved_fraction=.2),
+                                            components=dict(mode="graph", median_ms=dict(total=1000, network=600)),
+                                            updates=dict(ms_per_step=40, breakdown_ms_per_step=dict(
+                                                forward_loss=10, backward=20, adamw=5, other=5)))))
+            return proc_mock.return_value
+
+        with patch.dict(sys.modules, {"google.colab": colab, "torch": self.ns["torch"]}), \
+                patch.object(tempfile, "mkdtemp", return_value=str(work)), \
+                patch.object(subprocess, "Popen") as proc_mock, redirect_stdout(io.StringIO()):
+            proc_mock.side_effect = launch
+            proc = proc_mock.return_value.__enter__.return_value
+            proc.stdout = ["test log"]
+            proc.wait.return_value = 0
+            for cell in notebook["cells"]:
+                if cell["cell_type"] == "code":
+                    exec("".join(cell["source"]), ns)
+        for name in ("tensor_search", "tensor_profile", "tensor_train"):
+            source = Path(f"python/rl/{name}.py")
+            self.assertEqual((work / source).read_text(encoding="utf-8"), (root / source).read_text(encoding="utf-8"))
+        with ZipFile(colab.files.download.call_args.args[0]) as z:
+            self.assertEqual(set(z.namelist()), {"profile.json", "run.log"})
+            self.assertEqual(z.read("run.log"), b"test log")
 
     def test_side5_standalone_notebook(self):
         root = Path(__file__).resolve().parents[3]

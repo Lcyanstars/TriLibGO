@@ -2,6 +2,18 @@
 
 这是独立实验入口，保留原来的 CPU / 单卡混合训练。训练规则为禁自杀、简单劫、前 8 手禁停、双停数面积，输入固定 2 帧。张量没有对批内的棋局或搜索树逐一做 Python 调用。Python 驱动固定轮数、手数和树深度循环，默认用 CUDA Graph 重放单次决策。在 CPU 可执行同一算法作验证。没有多卡同步或自动续训。
 
+## 边长 5 的性能测试
+
+将 [TriLibGo_Side5_Profile.ipynb](../python/rl/TriLibGo_Side5_Profile.ipynb) 上传到 Colab，选 GPU 后全部运行。无需上传训练包。结果 ZIP 包含 `profile.json` 和 `run.log`。本机也可以直接运行以下命令。
+
+```bash
+python -m python.rl.tensor_profile --output artifacts/tensor/profile.json
+```
+
+默认用固定的随机权重和同一组合法局面，比较 64、128、256、512 盘以及每手 64、128 次模拟。每档先预热，在无分项计时的搜索上测吞吐。以 128 盘、128 次模拟为基准，单独给搜索各阶段计时，记录正常与分项计时之比。图内计时失败时，报告会标明普通执行模式并保留异常。残差块的独立测量不能与搜索耗时相加。补齐测试比较 96 盘活棋单独运行和再带上 32 盘已结束棋局的耗时，未计入动态合批成本。
+
+FP32 更新使用临时副本和合成标签。结果适合比较速度，不能衡量棋力、实际终局分布或完整训练的显存峰值。`--device cpu` 使用小批量 FP32 验证流程。
+
 ## 边长 5 的独立训练
 
 将 [TriLibGo_Side5.ipynb](../python/rl/TriLibGo_Side5.ipynb) 上传到 Colab，选择 GPU 运行时并全部运行。它内嵌 Python 源码，从零训练新模型。边长 3 的 R240 权重、GUI 和训练入口保持独立。也可以在装有 CUDA、PyTorch 和 Triton 的机器上从仓库根目录运行同一配置。

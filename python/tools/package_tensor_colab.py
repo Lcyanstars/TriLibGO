@@ -363,8 +363,8 @@ files.download(shutil.make_archive(str(work / f"TriLibGo_tensor_s{side}_{output.
                 kernelspec=dict(name="python3", display_name="Python 3")), cells=cells)
 
 
-def build_side5(root: Path):
-    """One training notebook. Reuse the same embedded trainer as the side-three notebook."""
+def standalone(root: Path):
+    """Reuse the same embedded engine for the standalone side-five notebooks."""
     notebook = build(root)
     sources = [c for c in notebook["cells"] if c["id"].startswith("source-")]
     cells = notebook["cells"] = []
@@ -378,6 +378,11 @@ def build_side5(root: Path):
             cell.update(cell_type="code", execution_count=None, outputs=[])
         cells.append(cell)
 
+    return notebook, sources, add
+
+
+def build_side5(root: Path):
+    notebook, sources, add = standalone(root)
     add("intro", """
 # 三气围棋 · 边长 5
 
@@ -446,7 +451,7 @@ def write_source(name, content):
     p.parent.mkdir(exist_ok=True, parents=True)
     p.write_text(content, encoding="utf-8")
 """)
-    cells.extend(sources)
+    notebook["cells"].extend(sources)
     add("train", r'''
 #@title 3 · 训练与同预算评测
 output = Path(tempfile.mkdtemp(prefix="run_", dir=work))
@@ -509,6 +514,101 @@ files.download(archive)
     return notebook
 
 
+def build_profile(root: Path):
+    """An isolated GPU benchmark with the exact trainer sources and no training run."""
+    notebook, sources, add = standalone(root)
+    add("intro", """
+# 三气围棋 · 边长 5 性能测试
+
+选择 GPU 运行时后点「全部运行」。不需要训练包，不会启动自对弈训练。最后自动下载测试 ZIP。请保留日志和 JSON，方便比较各项开销。
+
+* 主测试沿用 96 通道、10 个残差块、16 个候选、FP16 推理、Triton 和 CUDA Graph。先测 128 盘 × 128 次模拟，再比较 64、128、256、512 盘和两种搜索预算。每档单独预热，显示中位数，峰值显存不含训练回放池。
+* 固定随机权重、合法局面和根噪声。各档共用相同的前若干个局面，混合开局、中盘与后期。全活棋吞吐可用于比较配置，实际训练还会有已结束棋局。另测 96 盘活棋与补齐到 128 盘的差别。
+* 搜索分项用独立计时的副本，和正常搜索核对动作与策略。若图内计时不可用，单独标记普通执行的结果。残差块各项独立测量，不能和搜索分项相加。
+* 更新耗时在临时模型上用合成标签测量。输出仅用于估算成本，不评价棋力。图捕获和预热不计入稳态耗时。
+""", True)
+    add("settings", """
+#@title 1 · 确认 GPU
+repeats = 3 #@param [3, 5, 7] {type:"raw"}
+include_512 = True #@param {type:"boolean"}
+import json, shutil, subprocess, sys, tempfile
+from pathlib import Path
+from google.colab import files
+import torch
+
+if not torch.cuda.is_available():
+    raise RuntimeError("请切换到 GPU 运行时。")
+print(torch.cuda.get_device_name(0), torch.__version__, torch.version.cuda)
+work = Path(tempfile.mkdtemp(prefix="s5_profile_", dir="/content"))
+output = work / "results"
+output.mkdir()
+def write_source(name, content):
+    path = work / name
+    path.parent.mkdir(exist_ok=True, parents=True)
+    path.write_text(content, encoding="utf-8")
+""")
+    notebook["cells"].extend(sources)
+    code = (root / "python/rl/tensor_profile.py").read_text(encoding="utf-8")
+    add("profile-source", "#@title 2.4 · 写入计时代码\n"
+        f"write_source('python/rl/tensor_profile.py', r'''{code}''')")
+    notebook["cells"][-1]["metadata"]["cellView"] = "form"
+    add("measure", """
+#@title 3 · 性能测试
+report = output / "profile.json"
+report.unlink(missing_ok=True)
+cmd = [sys.executable, "-u", "-m", "python.rl.tensor_profile", "--output", str(report),
+       "--repeats", str(repeats), "--batches", "128", "64", "256"]
+if include_512:
+    cmd.append("512")
+with (output / "run.log").open("w", encoding="utf-8") as log, subprocess.Popen(
+        cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace") as proc:
+    try:
+        for line in proc.stdout:
+            print(line, end="", flush=True)
+            log.write(line)
+            log.flush()
+    except BaseException:
+        proc.terminate()
+        raise
+    status = proc.wait()
+if status:
+    print("测试中断，日志与已完成的部分会一起下载。")
+""")
+    add("results", """
+#@title 4 · 汇总与下载
+archive = shutil.make_archive(str(work / f"TriLibGo_{work.name}"), "zip", output)
+print("结果包", archive)
+files.download(archive)
+if report.exists():
+    data = json.loads(report.read_text())
+    base = data["sweep"][0]
+    print("  盘数   模拟   毫秒/批    活棋手/秒   相对吞吐    与基准同招率")
+    for r in data["sweep"]:
+        if r["kind"] in ("live", "baseline"):
+            print(f"{r['games']:>6} {r['simulations']:>6} {r['ms']:>10.2f} {r['live_per_s']:>11.1f} "
+                  f"{r['live_per_s']/base['live_per_s']:>9.2f}× {r.get('agreement', 1):>12.1%}")
+    if data.get("components"):
+        timing = data["components"]
+        row = timing["median_ms"]
+        print("分项计时模式", timing["mode"], "计时总耗时 / 正常耗时", round(row["total"]/base["ms"], 3))
+        for key, name in [("network","网络推理"), ("features","规则与特征"), ("step","落子"),
+                          ("terminal","终局算分"), ("selection","树选叶"), ("other","树维护、回传及其余")]:
+            print(f"{name}  {row.get(key, 0):.2f} ms  {row.get(key, 0)/row['total']:.1%}")
+    if data.get("padding"):
+        print(f"同样的 96 盘活棋，去掉 32 盘已结束棋局后，单批时间减少 {data['padding']['saved_fraction']:.1%}")
+    if data.get("updates"):
+        step = data["updates"]["breakdown_ms_per_step"]
+        print(f"FP32 每步分项  前向与损失 {step['forward_loss']:.2f} ms  反向传播 {step['backward']:.2f} ms  "
+              f"AdamW {step['adamw']:.2f} ms  采样、裁剪及其余 {step['other']:.2f} ms")
+        print(f"按基准配置估算每轮搜索 {base['ms']*300/1000:.1f} 秒，178 步更新 {data['updates']['ms_per_step']*178/1000:.1f} 秒。")
+        print("估算不含收集棋谱、最终算分、存档及评测。")
+    if data["errors"]:
+        print("以下项目遇到异常，详情见 JSON", list(data["errors"]))
+""")
+    return notebook
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--continue-from", type=Path, help="Embed the final checkpoint from a baseline ZIP")
@@ -523,6 +623,8 @@ if __name__ == "__main__":
     if not args.continue_from:
         outputs.append((build_side5(root), [root / "python/rl/TriLibGo_Side5.ipynb",
                                             root / "artifacts/colab/TriLibGo_Side5.ipynb"]))
+        outputs.append((build_profile(root), [root / "python/rl/TriLibGo_Side5_Profile.ipynb",
+                                              root / "artifacts/colab/TriLibGo_Side5_Profile.ipynb"]))
     for notebook, paths in outputs:
         for target in paths:
             target.parent.mkdir(parents=True, exist_ok=True)

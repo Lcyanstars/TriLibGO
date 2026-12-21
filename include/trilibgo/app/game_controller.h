@@ -38,7 +38,7 @@ public:
     /** \brief Human-readable status line. */
     [[nodiscard]] std::string status_text() const;
     /** \brief Serialize the current game to text. */
-    [[nodiscard]] std::string serialized_record() const;
+    [[nodiscard]] std::string serialized_record(const std::string& source = "record") const;
     /** \brief Position estimate (leader, margin, review recommendation). */
     [[nodiscard]] trilibgo::core::ScoreEstimate estimate() const;
     /** \brief AI analysis of the current position, if a model is loaded. */
@@ -74,6 +74,8 @@ public:
     void clear_review_overrides();
     /** \brief Finalize the reviewed result. */
     void finalize_review();
+    /** Score the board as played, without inferred dead-stone removals. */
+    void finalize_area_score();
     /** \brief Undo the last move. */
     void undo();
     /** \brief Reset to a new game with the same config. */

@@ -2,6 +2,8 @@
 
 #include "trilibgo/app/board_widget.h"
 
+#include <QComboBox>
+#include <QProcess>
 #include <QLabel>
 #include <QMainWindow>
 #include <QPlainTextEdit>
@@ -20,6 +22,7 @@ class MainWindow final : public QMainWindow {
 
 public:
     MainWindow();
+    ~MainWindow() override;
 
 private slots:
     /** \brief Refresh all UI elements from current controller state. */
@@ -27,6 +30,28 @@ private slots:
 
 private:
     bool load_selfplay_game(int game_number);
+    bool model_installed() const;
+    bool in_match() const;
+    bool model_turn() const;
+    void start_game();
+    void undo_turn();
+    void start_worker();
+    void stop_worker();
+    void player_failed(const QString& message);
+    void request_reply();
+    void cancel_reply();
+    void read_response();
+    void update_match_controls();
+
+    QComboBox* mode_ = nullptr;
+    QPushButton* pass_button_ = nullptr;
+    QPushButton* undo_button_ = nullptr;
+    QPushButton* retry_button_ = nullptr;
+    QProcess* worker_ = nullptr;
+    int request_id_ = 0;
+    bool waiting_ = false;
+    bool ready_ = false;
+    QString player_error_;
 
     BoardWidget* board_widget_ = nullptr;
     QLabel* status_label_ = nullptr;

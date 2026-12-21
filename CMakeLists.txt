@@ -62,6 +62,7 @@ if(TRILIBGO_BUILD_APP)
         include/trilibgo/app/board_widget.h
         src/app/main.cpp
         src/app/main_window.cpp
+        src/app/tensor_match.cpp
         src/app/board_widget.cpp
         src/app/game_controller.cpp
         src/app/replay_compat.cpp

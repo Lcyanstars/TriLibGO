@@ -37,8 +37,13 @@ MainWindow::MainWindow() {
     estimate_label_ = new QLabel(central);
     result_label_ = new QLabel(central);
     analysis_label_ = new QLabel(central);
-    auto* pass_button = new QPushButton("Pass", central);
-    auto* undo_button = new QPushButton("Undo", central);
+    mode_ = new QComboBox(central);
+    mode_->addItems({"Local game", "Play Black vs R240", "Play White vs R240"});
+    mode_->setVisible(model_installed());
+    if (model_installed()) mode_->setCurrentIndex(1);
+    pass_button_ = new QPushButton("Pass", central);
+    undo_button_ = new QPushButton("Undo", central);
+    retry_button_ = new QPushButton("Retry R240", central);
     auto* new_button = new QPushButton("New Game", central);
     board_side_spin_ = new QSpinBox(central);
     board_side_spin_->setMinimum(2);
@@ -87,13 +92,17 @@ MainWindow::MainWindow() {
     analysis_label_->setMinimumHeight(metrics.lineSpacing() * 7);
     record_box_->setLineWrapMode(QPlainTextEdit::NoWrap);
 
+    side->addWidget(mode_);
     side->addWidget(status_label_);
     side->addWidget(capture_label_);
     side->addWidget(estimate_label_);
     side->addWidget(result_label_);
     side->addWidget(analysis_label_);
-    side->addWidget(pass_button);
-    side->addWidget(undo_button);
+    side->addWidget(retry_button_);
+    auto* turns = new QHBoxLayout();
+    turns->addWidget(pass_button_);
+    turns->addWidget(undo_button_);
+    side->addLayout(turns);
     side->addWidget(board_side_spin_);
     side->addWidget(new_button);
     side->addWidget(display_mode_button_);
@@ -115,21 +124,16 @@ MainWindow::MainWindow() {
     setWindowTitle("TriLibGo " TRILIBGO_VERSION);
 
     connect(board_widget_, &BoardWidget::state_changed, this, &MainWindow::refresh_ui);
-    connect(pass_button, &QPushButton::clicked, this, [this]() {
+    connect(pass_button_, &QPushButton::clicked, this, [this]() {
         board_widget_->controller().pass_turn();
         board_widget_->update();
         refresh_ui();
     });
-    connect(undo_button, &QPushButton::clicked, this, [this]() {
-        board_widget_->controller().undo();
-        board_widget_->update();
-        refresh_ui();
-    });
-    connect(new_button, &QPushButton::clicked, this, [this]() {
-        auto config = board_widget_->controller().state().config();
-        config.side_length = board_side_spin_->value();
-        board_widget_->controller().new_game(config);
-        board_widget_->update();
+    connect(undo_button_, &QPushButton::clicked, this, &MainWindow::undo_turn);
+    connect(new_button, &QPushButton::clicked, this, &MainWindow::start_game);
+    connect(mode_, &QComboBox::currentIndexChanged, this, &MainWindow::start_game);
+    connect(retry_button_, &QPushButton::clicked, this, [this]() {
+        start_worker();
         refresh_ui();
     });
     connect(board_side_spin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int side_length) {
@@ -214,7 +218,9 @@ MainWindow::MainWindow() {
             return;
         }
         QTextStream stream(&file);
-        stream << QString::fromStdString(board_widget_->controller().serialized_record());
+        const auto source = !in_match() ? "record" :
+            (mode_->currentIndex() == 1 ? "Black human / White R240" : "Black R240 / White human");
+        stream << QString::fromStdString(board_widget_->controller().serialized_record(source));
     });
     connect(replay_position_spin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) {
         board_widget_->controller().set_replay_index(value);
@@ -227,11 +233,14 @@ MainWindow::MainWindow() {
         refresh_ui();
     });
 
-    refresh_ui();
+    start_game();
 }
 
 void MainWindow::refresh_ui() {
     const auto& state = board_widget_->controller().state();
+    if (in_match() && state.phase() == trilibgo::core::Phase::ReviewingEndgame) {
+        board_widget_->controller().finalize_area_score();
+    }
     const auto estimate = board_widget_->controller().estimate();
     int last_move_number = -1;
     QString last_move_label = "None";
@@ -330,6 +339,7 @@ void MainWindow::refresh_ui() {
         replay_position_spin_->setEnabled(replay_mode);
     }
     finalize_button_->setEnabled(reviewing);
+    update_match_controls();
     record_box_->setPlainText(QString::fromStdString(trilibgo::core::GameRecord::serialize_moves_wrapped(state)));
 }
 
@@ -362,6 +372,7 @@ bool MainWindow::load_selfplay_game(int game_number) {
     if (selected_game.isEmpty()) {
         return false;
     }
+    cancel_reply();
     bool loaded = false;
     if (selfplay_trace_is_jsonl_) {
         loaded = board_widget_->controller().load_selfplay_trace_text(selected_game.toStdString(), game_number);

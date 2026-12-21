@@ -233,8 +233,8 @@ std::string GameController::status_text() const {
     return out.str();
 }
 
-std::string GameController::serialized_record() const {
-    return QJsonDocument(build_replay_object(state_, "record")).toJson(QJsonDocument::Compact).toStdString();
+std::string GameController::serialized_record(const std::string& source) const {
+    return QJsonDocument(build_replay_object(state_, source)).toJson(QJsonDocument::Compact).toStdString();
 }
 
 bool GameController::play(int vertex) {
@@ -319,6 +319,14 @@ void GameController::finalize_review() {
         return;
     }
     error_message_.reset();
+}
+
+void GameController::finalize_area_score() {
+    if (replay_mode_ || state_.phase() != trilibgo::core::Phase::ReviewingEndgame) return;
+    auto review = state_.review_state().value();
+    review.user_statuses.assign(state_.topology().vertex_count(), trilibgo::core::ChainLifeStatus::Alive);
+    state_.set_review_state(std::move(review));
+    finalize_review();
 }
 
 void GameController::undo() {

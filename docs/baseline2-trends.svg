@@ -1,0 +1,256 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 856" width="1160" height="856" role="img" aria-label="第121至240轮训练中按贴目分组的黑胜率、黑多12目占比和开局棋形数">
+<rect width="1160" height="856" fill="#fafafa"/>
+<g font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" fill="#1b2938">
+<text x="42" y="50" font-size="26" text-anchor="start" font-weight="700" fill="#1b2938">三气围棋   /   第 121–240 轮</text>
+<text x="42" y="80" font-size="16" text-anchor="start" font-weight="400" fill="#465666">每柱合并连续 5 轮，共 1,280 盘。横轴为各组末轮编号。</text>
+<text x="707" y="53" font-size="15" text-anchor="start" font-weight="400" fill="#1b2938">黑贴白</text>
+<rect x="785" y="40" width="14" height="14" rx="2" fill="#87909c"/>
+<text x="806" y="53" font-size="15" text-anchor="start" font-weight="400" fill="#1b2938">9.5</text>
+<rect x="874" y="40" width="14" height="14" rx="2" fill="#8664ae"/>
+<text x="895" y="53" font-size="15" text-anchor="start" font-weight="400" fill="#1b2938">10.5</text>
+<rect x="963" y="40" width="14" height="14" rx="2" fill="#126e9a"/>
+<text x="984" y="53" font-size="15" text-anchor="start" font-weight="400" fill="#1b2938">11.5</text>
+<rect x="1052" y="40" width="14" height="14" rx="2" fill="#c45627"/>
+<text x="1073" y="53" font-size="15" text-anchor="start" font-weight="400" fill="#1b2938">12.5</text>
+<text x="42" y="131" font-size="19" text-anchor="start" font-weight="700" fill="#1b2938">黑胜率</text>
+<text x="1119" y="131" font-size="14" text-anchor="end" font-weight="400" fill="#465666">分母为双停和保底可判的对局</text>
+<path d="M94 310.0 H1120" stroke="#d5dce3" stroke-width="1"/>
+<text x="84" y="315.0" font-size="13" text-anchor="end" font-weight="400" fill="#566578">0%</text>
+<path d="M94 240.5 H1120" stroke="#d5dce3" stroke-width="1"/>
+<text x="84" y="245.5" font-size="13" text-anchor="end" font-weight="400" fill="#566578">50%</text>
+<path d="M94 171.0 H1120" stroke="#d5dce3" stroke-width="1"/>
+<text x="84" y="176.0" font-size="13" text-anchor="end" font-weight="400" fill="#566578">100%</text>
+<rect x="100.0" y="225.1" width="30" height="84.9" rx="2" fill="#87909c"><title>第 121–125 轮，贴 9.5，黑胜率 61.07%</title></rect>
+<text x="115.0" y="219.1" font-size="12" text-anchor="middle" font-weight="600" fill="#87909c">61.1</text>
+<text x="115.0" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">125</text>
+<rect x="142.7" y="240.8" width="30" height="69.2" rx="2" fill="#8664ae"><title>第 126–130 轮，贴 10.5，黑胜率 49.75%</title></rect>
+<text x="157.7" y="234.8" font-size="12" text-anchor="middle" font-weight="600" fill="#8664ae">49.8</text>
+<text x="157.7" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">130</text>
+<rect x="185.4" y="241.6" width="30" height="68.4" rx="2" fill="#8664ae"><title>第 131–135 轮，贴 10.5，黑胜率 49.17%</title></rect>
+<text x="200.4" y="235.6" font-size="12" text-anchor="middle" font-weight="600" fill="#8664ae">49.2</text>
+<text x="200.4" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">135</text>
+<rect x="228.1" y="243.1" width="30" height="66.9" rx="2" fill="#8664ae"><title>第 136–140 轮，贴 10.5，黑胜率 48.16%</title></rect>
+<text x="243.1" y="237.1" font-size="12" text-anchor="middle" font-weight="600" fill="#8664ae">48.2</text>
+<text x="243.1" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">140</text>
+<rect x="270.8" y="232.2" width="30" height="77.8" rx="2" fill="#8664ae"><title>第 141–145 轮，贴 10.5，黑胜率 55.99%</title></rect>
+<text x="285.8" y="226.2" font-size="12" text-anchor="middle" font-weight="600" fill="#8664ae">56.0</text>
+<text x="285.8" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">145</text>
+<rect x="313.5" y="234.2" width="30" height="75.8" rx="2" fill="#126e9a"><title>第 146–150 轮，贴 11.5，黑胜率 54.51%</title></rect>
+<text x="328.5" y="228.2" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">54.5</text>
+<text x="328.5" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">150</text>
+<rect x="356.2" y="219.2" width="30" height="90.8" rx="2" fill="#126e9a"><title>第 151–155 轮，贴 11.5，黑胜率 65.32%</title></rect>
+<text x="371.2" y="213.2" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">65.3</text>
+<text x="371.2" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">155</text>
+<rect x="398.9" y="245.7" width="30" height="64.3" rx="2" fill="#c45627"><title>第 156–160 轮，贴 12.5，黑胜率 46.23%</title></rect>
+<text x="413.9" y="239.7" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">46.2</text>
+<text x="413.9" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">160</text>
+<rect x="441.6" y="257.3" width="30" height="52.7" rx="2" fill="#c45627"><title>第 161–165 轮，贴 12.5，黑胜率 37.91%</title></rect>
+<text x="456.6" y="251.3" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">37.9</text>
+<text x="456.6" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">165</text>
+<rect x="484.3" y="229.2" width="30" height="80.8" rx="2" fill="#126e9a"><title>第 166–170 轮，贴 11.5，黑胜率 58.14%</title></rect>
+<text x="499.3" y="223.2" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">58.1</text>
+<text x="499.3" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">170</text>
+<rect x="527.0" y="267.4" width="30" height="42.6" rx="2" fill="#c45627"><title>第 171–175 轮，贴 12.5，黑胜率 30.61%</title></rect>
+<text x="542.0" y="261.4" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">30.6</text>
+<text x="542.0" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">175</text>
+<rect x="569.7" y="223.0" width="30" height="87.0" rx="2" fill="#126e9a"><title>第 176–180 轮，贴 11.5，黑胜率 62.58%</title></rect>
+<text x="584.7" y="217.0" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">62.6</text>
+<text x="584.7" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">180</text>
+<rect x="612.4" y="283.2" width="30" height="26.8" rx="2" fill="#c45627"><title>第 181–185 轮，贴 12.5，黑胜率 19.25%</title></rect>
+<text x="627.4" y="277.2" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">19.2</text>
+<text x="627.4" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">185</text>
+<rect x="655.1" y="226.4" width="30" height="83.6" rx="2" fill="#126e9a"><title>第 186–190 轮，贴 11.5，黑胜率 60.14%</title></rect>
+<text x="670.1" y="220.4" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">60.1</text>
+<text x="670.1" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">190</text>
+<rect x="697.8" y="297.2" width="30" height="12.8" rx="2" fill="#c45627"><title>第 191–195 轮，贴 12.5，黑胜率 9.22%</title></rect>
+<text x="712.8" y="291.2" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">9.2</text>
+<text x="712.8" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">195</text>
+<rect x="740.5" y="226.3" width="30" height="83.7" rx="2" fill="#126e9a"><title>第 196–200 轮，贴 11.5，黑胜率 60.22%</title></rect>
+<text x="755.5" y="220.3" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">60.2</text>
+<text x="755.5" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">200</text>
+<rect x="783.2" y="299.9" width="30" height="10.1" rx="2" fill="#c45627"><title>第 201–205 轮，贴 12.5，黑胜率 7.29%</title></rect>
+<text x="798.2" y="293.9" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">7.3</text>
+<text x="798.2" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">205</text>
+<rect x="825.9" y="219.4" width="30" height="90.6" rx="2" fill="#126e9a"><title>第 206–210 轮，贴 11.5，黑胜率 65.20%</title></rect>
+<text x="840.9" y="213.4" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">65.2</text>
+<text x="840.9" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">210</text>
+<rect x="868.6" y="302.1" width="30" height="7.9" rx="2" fill="#c45627"><title>第 211–215 轮，贴 12.5，黑胜率 5.69%</title></rect>
+<text x="883.6" y="296.1" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">5.7</text>
+<text x="883.6" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">215</text>
+<rect x="911.3" y="216.5" width="30" height="93.5" rx="2" fill="#126e9a"><title>第 216–220 轮，贴 11.5，黑胜率 67.24%</title></rect>
+<text x="926.3" y="210.5" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">67.2</text>
+<text x="926.3" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">220</text>
+<rect x="954.0" y="303.2" width="30" height="6.8" rx="2" fill="#c45627"><title>第 221–225 轮，贴 12.5，黑胜率 4.87%</title></rect>
+<text x="969.0" y="297.2" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">4.9</text>
+<text x="969.0" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">225</text>
+<rect x="996.7" y="211.8" width="30" height="98.2" rx="2" fill="#126e9a"><title>第 226–230 轮，贴 11.5，黑胜率 70.67%</title></rect>
+<text x="1011.7" y="205.8" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">70.7</text>
+<text x="1011.7" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">230</text>
+<rect x="1039.4" y="304.5" width="30" height="5.5" rx="2" fill="#c45627"><title>第 231–235 轮，贴 12.5，黑胜率 3.94%</title></rect>
+<text x="1054.4" y="298.5" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">3.9</text>
+<text x="1054.4" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">235</text>
+<rect x="1082.1" y="201.1" width="30" height="108.9" rx="2" fill="#126e9a"><title>第 236–240 轮，贴 11.5，黑胜率 78.34%</title></rect>
+<text x="1097.1" y="195.1" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">78.3</text>
+<text x="1097.1" y="329" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">240</text>
+<text x="42" y="360" font-size="19" text-anchor="start" font-weight="700" fill="#1b2938">盘面黑多 12 目的比例</text>
+<text x="1119" y="360" font-size="14" text-anchor="end" font-weight="400" fill="#465666">分母仅含双停局，分差未扣贴目</text>
+<path d="M94 539.0 H1120" stroke="#d5dce3" stroke-width="1"/>
+<text x="84" y="544.0" font-size="13" text-anchor="end" font-weight="400" fill="#566578">0%</text>
+<path d="M94 469.5 H1120" stroke="#d5dce3" stroke-width="1"/>
+<text x="84" y="474.5" font-size="13" text-anchor="end" font-weight="400" fill="#566578">40%</text>
+<path d="M94 400.0 H1120" stroke="#d5dce3" stroke-width="1"/>
+<text x="84" y="405.0" font-size="13" text-anchor="end" font-weight="400" fill="#566578">80%</text>
+<rect x="100.0" y="528.9" width="30" height="10.1" rx="2" fill="#87909c"><title>第 121–125 轮，贴 9.5，盘面黑多 12 目的比例 5.79%</title></rect>
+<text x="115.0" y="522.9" font-size="12" text-anchor="middle" font-weight="600" fill="#87909c">5.8</text>
+<text x="115.0" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">125</text>
+<rect x="142.7" y="516.8" width="30" height="22.2" rx="2" fill="#8664ae"><title>第 126–130 轮，贴 10.5，盘面黑多 12 目的比例 12.79%</title></rect>
+<text x="157.7" y="510.8" font-size="12" text-anchor="middle" font-weight="600" fill="#8664ae">12.8</text>
+<text x="157.7" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">130</text>
+<rect x="185.4" y="513.8" width="30" height="25.2" rx="2" fill="#8664ae"><title>第 131–135 轮，贴 10.5，盘面黑多 12 目的比例 14.50%</title></rect>
+<text x="200.4" y="507.8" font-size="12" text-anchor="middle" font-weight="600" fill="#8664ae">14.5</text>
+<text x="200.4" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">135</text>
+<rect x="228.1" y="517.9" width="30" height="21.1" rx="2" fill="#8664ae"><title>第 136–140 轮，贴 10.5，盘面黑多 12 目的比例 12.14%</title></rect>
+<text x="243.1" y="511.9" font-size="12" text-anchor="middle" font-weight="600" fill="#8664ae">12.1</text>
+<text x="243.1" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">140</text>
+<rect x="270.8" y="509.8" width="30" height="29.2" rx="2" fill="#8664ae"><title>第 141–145 轮，贴 10.5，盘面黑多 12 目的比例 16.82%</title></rect>
+<text x="285.8" y="503.8" font-size="12" text-anchor="middle" font-weight="600" fill="#8664ae">16.8</text>
+<text x="285.8" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">145</text>
+<rect x="313.5" y="500.7" width="30" height="38.3" rx="2" fill="#126e9a"><title>第 146–150 轮，贴 11.5，盘面黑多 12 目的比例 22.07%</title></rect>
+<text x="328.5" y="494.7" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">22.1</text>
+<text x="328.5" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">150</text>
+<rect x="356.2" y="494.1" width="30" height="44.9" rx="2" fill="#126e9a"><title>第 151–155 轮，贴 11.5，盘面黑多 12 目的比例 25.87%</title></rect>
+<text x="371.2" y="488.1" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">25.9</text>
+<text x="371.2" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">155</text>
+<rect x="398.9" y="485.4" width="30" height="53.6" rx="2" fill="#c45627"><title>第 156–160 轮，贴 12.5，盘面黑多 12 目的比例 30.82%</title></rect>
+<text x="413.9" y="479.4" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">30.8</text>
+<text x="413.9" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">160</text>
+<rect x="441.6" y="476.0" width="30" height="63.0" rx="2" fill="#c45627"><title>第 161–165 轮，贴 12.5，盘面黑多 12 目的比例 36.26%</title></rect>
+<text x="456.6" y="470.0" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">36.3</text>
+<text x="456.6" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">165</text>
+<rect x="484.3" y="489.7" width="30" height="49.3" rx="2" fill="#126e9a"><title>第 166–170 轮，贴 11.5，盘面黑多 12 目的比例 28.37%</title></rect>
+<text x="499.3" y="483.7" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">28.4</text>
+<text x="499.3" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">170</text>
+<rect x="527.0" y="468.5" width="30" height="70.5" rx="2" fill="#c45627"><title>第 171–175 轮，贴 12.5，盘面黑多 12 目的比例 40.59%</title></rect>
+<text x="542.0" y="462.5" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">40.6</text>
+<text x="542.0" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">175</text>
+<rect x="569.7" y="487.3" width="30" height="51.7" rx="2" fill="#126e9a"><title>第 176–180 轮，贴 11.5，盘面黑多 12 目的比例 29.74%</title></rect>
+<text x="584.7" y="481.3" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">29.7</text>
+<text x="584.7" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">180</text>
+<rect x="612.4" y="433.7" width="30" height="105.3" rx="2" fill="#c45627"><title>第 181–185 轮，贴 12.5，盘面黑多 12 目的比例 60.60%</title></rect>
+<text x="627.4" y="427.7" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">60.6</text>
+<text x="627.4" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">185</text>
+<rect x="655.1" y="495.2" width="30" height="43.8" rx="2" fill="#126e9a"><title>第 186–190 轮，贴 11.5，盘面黑多 12 目的比例 25.20%</title></rect>
+<text x="670.1" y="489.2" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">25.2</text>
+<text x="670.1" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">190</text>
+<rect x="697.8" y="412.6" width="30" height="126.4" rx="2" fill="#c45627"><title>第 191–195 轮，贴 12.5，盘面黑多 12 目的比例 72.74%</title></rect>
+<text x="712.8" y="406.6" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">72.7</text>
+<text x="712.8" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">195</text>
+<rect x="740.5" y="500.3" width="30" height="38.7" rx="2" fill="#126e9a"><title>第 196–200 轮，贴 11.5，盘面黑多 12 目的比例 22.27%</title></rect>
+<text x="755.5" y="494.3" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">22.3</text>
+<text x="755.5" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">200</text>
+<rect x="783.2" y="420.6" width="30" height="118.4" rx="2" fill="#c45627"><title>第 201–205 轮，贴 12.5，盘面黑多 12 目的比例 68.14%</title></rect>
+<text x="798.2" y="414.6" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">68.1</text>
+<text x="798.2" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">205</text>
+<rect x="825.9" y="496.8" width="30" height="42.2" rx="2" fill="#126e9a"><title>第 206–210 轮，贴 11.5，盘面黑多 12 目的比例 24.27%</title></rect>
+<text x="840.9" y="490.8" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">24.3</text>
+<text x="840.9" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">210</text>
+<rect x="868.6" y="425.7" width="30" height="113.3" rx="2" fill="#c45627"><title>第 211–215 轮，贴 12.5，盘面黑多 12 目的比例 65.22%</title></rect>
+<text x="883.6" y="419.7" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">65.2</text>
+<text x="883.6" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">215</text>
+<rect x="911.3" y="502.9" width="30" height="36.1" rx="2" fill="#126e9a"><title>第 216–220 轮，贴 11.5，盘面黑多 12 目的比例 20.78%</title></rect>
+<text x="926.3" y="496.9" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">20.8</text>
+<text x="926.3" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">220</text>
+<rect x="954.0" y="429.4" width="30" height="109.6" rx="2" fill="#c45627"><title>第 221–225 轮，贴 12.5，盘面黑多 12 目的比例 63.08%</title></rect>
+<text x="969.0" y="423.4" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">63.1</text>
+<text x="969.0" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">225</text>
+<rect x="996.7" y="503.0" width="30" height="36.0" rx="2" fill="#126e9a"><title>第 226–230 轮，贴 11.5，盘面黑多 12 目的比例 20.74%</title></rect>
+<text x="1011.7" y="497.0" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">20.7</text>
+<text x="1011.7" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">230</text>
+<rect x="1039.4" y="425.3" width="30" height="113.7" rx="2" fill="#c45627"><title>第 231–235 轮，贴 12.5，盘面黑多 12 目的比例 65.45%</title></rect>
+<text x="1054.4" y="419.3" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">65.5</text>
+<text x="1054.4" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">235</text>
+<rect x="1082.1" y="509.0" width="30" height="30.0" rx="2" fill="#126e9a"><title>第 236–240 轮，贴 11.5，盘面黑多 12 目的比例 17.26%</title></rect>
+<text x="1097.1" y="503.0" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">17.3</text>
+<text x="1097.1" y="558" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">240</text>
+<text x="42" y="589" font-size="19" text-anchor="start" font-weight="700" fill="#1b2938">第 20 手后不同棋形数</text>
+<text x="1119" y="589" font-size="14" text-anchor="end" font-weight="400" fill="#465666">每轮 256 盘，合并旋转和镜像后取五轮均值</text>
+<path d="M94 768.0 H1120" stroke="#d5dce3" stroke-width="1"/>
+<text x="84" y="773.0" font-size="13" text-anchor="end" font-weight="400" fill="#566578">0</text>
+<path d="M94 698.5 H1120" stroke="#d5dce3" stroke-width="1"/>
+<text x="84" y="703.5" font-size="13" text-anchor="end" font-weight="400" fill="#566578">90</text>
+<path d="M94 629.0 H1120" stroke="#d5dce3" stroke-width="1"/>
+<text x="84" y="634.0" font-size="13" text-anchor="end" font-weight="400" fill="#566578">180</text>
+<rect x="100.0" y="652.0" width="30" height="116.0" rx="2" fill="#87909c"><title>第 121–125 轮，贴 9.5，第 20 手后不同棋形数 150.20</title></rect>
+<text x="115.0" y="646.0" font-size="12" text-anchor="middle" font-weight="600" fill="#87909c">150.2</text>
+<text x="115.0" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">125</text>
+<rect x="142.7" y="641.7" width="30" height="126.3" rx="2" fill="#8664ae"><title>第 126–130 轮，贴 10.5，第 20 手后不同棋形数 163.60</title></rect>
+<text x="157.7" y="635.7" font-size="12" text-anchor="middle" font-weight="600" fill="#8664ae">163.6</text>
+<text x="157.7" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">130</text>
+<rect x="185.4" y="682.4" width="30" height="85.6" rx="2" fill="#8664ae"><title>第 131–135 轮，贴 10.5，第 20 手后不同棋形数 110.80</title></rect>
+<text x="200.4" y="676.4" font-size="12" text-anchor="middle" font-weight="600" fill="#8664ae">110.8</text>
+<text x="200.4" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">135</text>
+<rect x="228.1" y="694.9" width="30" height="73.1" rx="2" fill="#8664ae"><title>第 136–140 轮，贴 10.5，第 20 手后不同棋形数 94.60</title></rect>
+<text x="243.1" y="688.9" font-size="12" text-anchor="middle" font-weight="600" fill="#8664ae">94.6</text>
+<text x="243.1" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">140</text>
+<rect x="270.8" y="715.2" width="30" height="52.8" rx="2" fill="#8664ae"><title>第 141–145 轮，贴 10.5，第 20 手后不同棋形数 68.40</title></rect>
+<text x="285.8" y="709.2" font-size="12" text-anchor="middle" font-weight="600" fill="#8664ae">68.4</text>
+<text x="285.8" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">145</text>
+<rect x="313.5" y="698.0" width="30" height="70.0" rx="2" fill="#126e9a"><title>第 146–150 轮，贴 11.5，第 20 手后不同棋形数 90.60</title></rect>
+<text x="328.5" y="692.0" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">90.6</text>
+<text x="328.5" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">150</text>
+<rect x="356.2" y="697.9" width="30" height="70.1" rx="2" fill="#126e9a"><title>第 151–155 轮，贴 11.5，第 20 手后不同棋形数 90.80</title></rect>
+<text x="371.2" y="691.9" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">90.8</text>
+<text x="371.2" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">155</text>
+<rect x="398.9" y="695.4" width="30" height="72.6" rx="2" fill="#c45627"><title>第 156–160 轮，贴 12.5，第 20 手后不同棋形数 94.00</title></rect>
+<text x="413.9" y="689.4" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">94.0</text>
+<text x="413.9" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">160</text>
+<rect x="441.6" y="714.9" width="30" height="53.1" rx="2" fill="#c45627"><title>第 161–165 轮，贴 12.5，第 20 手后不同棋形数 68.80</title></rect>
+<text x="456.6" y="708.9" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">68.8</text>
+<text x="456.6" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">165</text>
+<rect x="484.3" y="723.4" width="30" height="44.6" rx="2" fill="#126e9a"><title>第 166–170 轮，贴 11.5，第 20 手后不同棋形数 57.80</title></rect>
+<text x="499.3" y="717.4" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">57.8</text>
+<text x="499.3" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">170</text>
+<rect x="527.0" y="731.2" width="30" height="36.8" rx="2" fill="#c45627"><title>第 171–175 轮，贴 12.5，第 20 手后不同棋形数 47.60</title></rect>
+<text x="542.0" y="725.2" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">47.6</text>
+<text x="542.0" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">175</text>
+<rect x="569.7" y="723.8" width="30" height="44.2" rx="2" fill="#126e9a"><title>第 176–180 轮，贴 11.5，第 20 手后不同棋形数 57.20</title></rect>
+<text x="584.7" y="717.8" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">57.2</text>
+<text x="584.7" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">180</text>
+<rect x="612.4" y="741.7" width="30" height="26.3" rx="2" fill="#c45627"><title>第 181–185 轮，贴 12.5，第 20 手后不同棋形数 34.00</title></rect>
+<text x="627.4" y="735.7" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">34.0</text>
+<text x="627.4" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">185</text>
+<rect x="655.1" y="730.5" width="30" height="37.5" rx="2" fill="#126e9a"><title>第 186–190 轮，贴 11.5，第 20 手后不同棋形数 48.60</title></rect>
+<text x="670.1" y="724.5" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">48.6</text>
+<text x="670.1" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">190</text>
+<rect x="697.8" y="748.4" width="30" height="19.6" rx="2" fill="#c45627"><title>第 191–195 轮，贴 12.5，第 20 手后不同棋形数 25.40</title></rect>
+<text x="712.8" y="742.4" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">25.4</text>
+<text x="712.8" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">195</text>
+<rect x="740.5" y="737.3" width="30" height="30.7" rx="2" fill="#126e9a"><title>第 196–200 轮，贴 11.5，第 20 手后不同棋形数 39.80</title></rect>
+<text x="755.5" y="731.3" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">39.8</text>
+<text x="755.5" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">200</text>
+<rect x="783.2" y="745.1" width="30" height="22.9" rx="2" fill="#c45627"><title>第 201–205 轮，贴 12.5，第 20 手后不同棋形数 29.60</title></rect>
+<text x="798.2" y="739.1" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">29.6</text>
+<text x="798.2" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">205</text>
+<rect x="825.9" y="745.8" width="30" height="22.2" rx="2" fill="#126e9a"><title>第 206–210 轮，贴 11.5，第 20 手后不同棋形数 28.80</title></rect>
+<text x="840.9" y="739.8" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">28.8</text>
+<text x="840.9" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">210</text>
+<rect x="868.6" y="743.9" width="30" height="24.1" rx="2" fill="#c45627"><title>第 211–215 轮，贴 12.5，第 20 手后不同棋形数 31.20</title></rect>
+<text x="883.6" y="737.9" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">31.2</text>
+<text x="883.6" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">215</text>
+<rect x="911.3" y="744.8" width="30" height="23.2" rx="2" fill="#126e9a"><title>第 216–220 轮，贴 11.5，第 20 手后不同棋形数 30.00</title></rect>
+<text x="926.3" y="738.8" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">30.0</text>
+<text x="926.3" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">220</text>
+<rect x="954.0" y="745.9" width="30" height="22.1" rx="2" fill="#c45627"><title>第 221–225 轮，贴 12.5，第 20 手后不同棋形数 28.60</title></rect>
+<text x="969.0" y="739.9" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">28.6</text>
+<text x="969.0" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">225</text>
+<rect x="996.7" y="741.3" width="30" height="26.7" rx="2" fill="#126e9a"><title>第 226–230 轮，贴 11.5，第 20 手后不同棋形数 34.60</title></rect>
+<text x="1011.7" y="735.3" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">34.6</text>
+<text x="1011.7" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">230</text>
+<rect x="1039.4" y="745.1" width="30" height="22.9" rx="2" fill="#c45627"><title>第 231–235 轮，贴 12.5，第 20 手后不同棋形数 29.60</title></rect>
+<text x="1054.4" y="739.1" font-size="12" text-anchor="middle" font-weight="600" fill="#c45627">29.6</text>
+<text x="1054.4" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">235</text>
+<rect x="1082.1" y="747.9" width="30" height="20.1" rx="2" fill="#126e9a"><title>第 236–240 轮，贴 11.5，第 20 手后不同棋形数 26.00</title></rect>
+<text x="1097.1" y="741.9" font-size="12" text-anchor="middle" font-weight="600" fill="#126e9a">26.0</text>
+<text x="1097.1" y="787" font-size="12" text-anchor="middle" font-weight="400" fill="#546272">240</text>
+<text x="42" y="830" font-size="15" text-anchor="start" font-weight="400" fill="#465666">数据来自 30,720 盘正常自博弈，未强制随机开局。贴目随上一组战绩调整，各组模型也在更新。</text>
+</g></svg>

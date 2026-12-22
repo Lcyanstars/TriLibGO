@@ -103,7 +103,7 @@ def write_source(name, content):
     add("settings", settings)
     paths = ["python/__init__.py"] + ["python/rl/" + name + ".py" for name in
                                      ("__init__", "config", "topology", "model", "tensor_game",
-                                      "tensor_search", "tensor_kernels", "tensor_match", "tensor_metrics", "tensor_train")]
+                                      "tensor_search", "tensor_kernels", "tensor_fusion", "tensor_match", "tensor_metrics", "tensor_train")]
     for i, names in enumerate((paths[:4], paths[4:6], paths[6:])):
         source = [f"#@title 2.{i+1} · 写入源码（可展开查看）"]
         for name in names:
@@ -392,7 +392,7 @@ def build_side5(root: Path):
 
 选择 GPU 运行时后点「全部运行」。默认从零运行 **20 轮验证**，末轮与第 10 轮换色对战。验证通过后可加载结果包并把 stop_round 改到 360。选用 H100 时同样不需要安装依赖。
 
-建议先用 TriLibGo_Side5_Profile.ipynb 测速。默认 base 为 384 通道、5 个嵌套残差块，每块含 2 层 6 头注意力、二维可学习 RoPE 和 SwiGLU。训练样本随机旋转、镜像。small 为 256 通道 3 块，large 为 512 通道 8 块，gnn 为原来的 96 通道 10 块 GNN。各档存档互不兼容。默认每轮 128 盘，每盘最多 300 手。每手默认 128 次模拟、最多 16 个候选。FP16 搜索，FP32 更新。初始黑贴白 5.5 目，只有正常组参与动态贴目。
+用 TriLibGo_Side5_Fusion.ipynb 对比推理融合。fusion 默认 off，可按同型号显卡的实测建议选择。只优化 Transformer 的自弈与评测推理，GNN 请保留 off。默认 base 为 384 通道、5 个嵌套残差块，每块含 2 层 6 头注意力、二维可学习 RoPE 和 SwiGLU。训练样本随机旋转、镜像。small 为 256 通道 3 块，large 为 512 通道 8 块，gnn 为原来的 96 通道 10 块 GNN。各档存档互不兼容。默认每轮 128 盘，每盘最多 300 手。每手默认 128 次模拟、最多 16 个候选。FP16 搜索，FP32 更新。初始黑贴白 5.5 目，只有正常组参与动态贴目。
 
 | 轮次 | 正常开局 | 加倍探索 | 均匀随机 |
 |---|---|---|---|
@@ -410,7 +410,10 @@ preset = "base" #@param ["base", "small", "large", "gnn"]
 games = 128 #@param [32, 64, 128, 256, 512, 1024] {type:"raw"}
 simulations = 128 #@param [64, 128, 256] {type:"raw"}
 batch_size = 256 #@param [128, 256, 512, 1024] {type:"raw"}
+fusion = "off" #@param ["off", "rope", "gate", "combined", "all"]
 architecture, channels, blocks = PRESET_TABLE[preset]
+if architecture != "transformer" and fusion != "off":
+    raise ValueError("GNN 请设置 fusion = off。")
 stop_round = 20 #@param {type:"integer"}
 save_to_drive = False #@param {type:"boolean"}
 resume = "从零训练" #@param ["从零训练", "上传 ZIP", "指定 ZIP 路径"]
@@ -470,6 +473,7 @@ output = Path(tempfile.mkdtemp(prefix="run_", dir=work))
 cmd = [sys.executable, "-u", "-m", "python.rl.tensor_train", "--device", "cuda",
        "--baseline", "--side", "5", "--architecture", architecture, "--simulations", str(simulations),
        "--channels", str(channels), "--blocks", str(blocks), "--batch-size", str(batch_size),
+       "--fusion", fusion,
        "--search-backend", "triton", "--verify-search",
        "--fp16-search", "--games", str(games), "--iterations", str(stop_round-offset),
        "--checkpoint", str(checkpoint), "--output", str(output)]
@@ -527,6 +531,83 @@ print(f"训练与评测共 {elapsed / 60:.1f} 分钟")
 archive = shutil.make_archive(str(work / f"TriLibGo_tensor_s5_{preset}_{offset+1}_{stop_round}_{output.name}"), "zip", output)
 if save_to_drive:
     shutil.copy2(archive, backup)
+files.download(archive)
+""")
+    return notebook
+
+
+def build_fusion(root: Path):
+    notebook, sources, add = standalone(root)
+    add("intro", """
+# 三气围棋 · 边长 5 · Transformer 推理融合对照
+
+选 A100 或 H100 后点全部运行。无需上传训练结果，不启动训练。默认测试 Small 和 Base，两者各自使用同一组随机权重、合法局面及根噪声。每档测完整的 FP16 自弈搜索，预热后取中位数。重复次数可以调高。
+
+| fusion | 内容 |
+|---|---|
+| off | 原版 FP16 |
+| rope | 缓存相位表，融合 Q 和 K 的旋转 |
+| gate | 融合 SwiGLU 的 SiLU 与乘法 |
+| combined | rope 和 gate |
+| all | combined 加上注意力之后的残差相加与 RMSNorm 融合 |
+
+对比原版策略和胜负值，并在更新位置频率后检查 CUDA Graph 重放。建议值要求动作一致率至少 98%，搜索策略平均总变差不超过 0.002，吞吐提高至少 3%。这是一次随机权重筛选，不能保证训练中的误差或棋力。拿到结果后在训练 Notebook 选择同一模型和对应的 fusion。结果包会自动下载。
+""", True)
+    add("settings", """
+#@title 1 · 设备和测速范围
+models = "small+base" #@param ["small+base", "small", "base", "large"]
+games = 128 #@param [64, 128, 256, 512] {type:"raw"}
+simulations = 128 #@param [64, 128, 256] {type:"raw"}
+repeats = 5 #@param [3, 5, 9] {type:"raw"}
+import json, shutil, subprocess, sys, tempfile
+from pathlib import Path
+from google.colab import files
+import torch
+if not torch.cuda.is_available():
+    raise RuntimeError("请切换至 GPU 运行时。")
+print(torch.cuda.get_device_name(0), torch.__version__, torch.version.cuda)
+work = Path(tempfile.mkdtemp(prefix="s5_fusion_", dir="/content"))
+def write_source(name, content):
+    p = work / name
+    p.parent.mkdir(exist_ok=True, parents=True)
+    p.write_text(content, encoding="utf-8")
+""")
+    notebook["cells"].extend(sources)
+    code = ["#@title 2.4 · 写入测速代码"]
+    for name in ("tensor_profile", "tensor_sweep", "tensor_fusion_profile"):
+        path = f"python/rl/{name}.py"
+        code.append(f"write_source({path!r}, r'''{(root / path).read_text(encoding='utf-8')}''')")
+    add("fusion-source", "\n".join(code))
+    notebook["cells"][-1]["metadata"]["cellView"] = "form"
+    add("measure", """
+#@title 3 · 验证数值及完整搜索速度
+output = Path(tempfile.mkdtemp(prefix="results_", dir=work))
+print("结果目录", output)
+with (output / "run.log").open("w", encoding="utf-8") as log:
+    for preset in models.split("+"):
+        cmd = [sys.executable, "-u", "-m", "python.rl.tensor_fusion_profile",
+               "--preset", preset, "--games", str(games), "--simulations", str(simulations),
+               "--repeats", str(repeats), "--output", str(output / (preset + ".json"))]
+        with subprocess.Popen(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, encoding="utf-8", errors="replace") as proc:
+            try:
+                for line in proc.stdout:
+                    print(line, end="", flush=True)
+                    log.write(line)
+                    log.flush()
+            except BaseException:
+                proc.terminate()
+                raise
+            if proc.wait():
+                print(preset, "未完成，详见日志。")
+""")
+    add("download", """
+#@title 4 · 汇总和下载
+for path in sorted(output.glob("*.json")):
+    report = json.loads(path.read_text(encoding="utf8"))
+    print(report["preset"], "建议 fusion =", report.get("recommended", "无有效结果"),
+          "失败项", list(report["errors"]))
+archive = shutil.make_archive(str(work / f"TriLibGo_{work.name}_{output.name}"), "zip", output)
 files.download(archive)
 """)
     return notebook
@@ -658,6 +739,8 @@ if __name__ == "__main__":
     if not args.continue_from:
         outputs.append((build_side5(root), [root / "python/rl/TriLibGo_Side5.ipynb",
                                             root / "artifacts/colab/TriLibGo_Side5.ipynb"]))
+        outputs.append((build_fusion(root), [root / "python/rl/TriLibGo_Side5_Fusion.ipynb",
+                                           root / "artifacts/colab/TriLibGo_Side5_Fusion.ipynb"]))
         outputs.append((build_profile(root), [root / "python/rl/TriLibGo_Side5_Profile.ipynb",
                                               root / "artifacts/colab/TriLibGo_Side5_Profile.ipynb"]))
     for notebook, paths in outputs:

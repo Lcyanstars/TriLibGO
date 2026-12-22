@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 from zipfile import ZipFile
 
-from python.tools.package_tensor_colab import build, build_profile, build_side5
+from python.tools.package_tensor_colab import build, build_fusion, build_profile, build_side5
 
 
 class TensorColabTests(unittest.TestCase):
@@ -84,6 +84,37 @@ class TensorColabTests(unittest.TestCase):
             self.assertEqual(set(z.namelist()), expected | {"run.log"})
             self.assertEqual(z.read("run.log"), b"test log" * 4)
 
+    def test_standalone_fusion_comparison(self):
+        root = Path(__file__).resolve().parents[3]
+        notebook = json.loads((root / "python/rl/TriLibGo_Side5_Fusion.ipynb").read_text(encoding="utf-8"))
+        self.assertEqual(notebook, build_fusion(root))
+        work = self.ns["work"]
+        output = work / "results"
+        output.mkdir()
+        ns, colab = {}, MagicMock()
+
+        def launch(cmd, **kwargs):
+            self.assertIn("python.rl.tensor_fusion_profile", cmd)
+            self.assertNotIn("python.rl.tensor_train", cmd)
+            preset = cmd[cmd.index("--preset") + 1]
+            path = Path(cmd[cmd.index("--output") + 1])
+            path.write_text(json.dumps(dict(preset=preset, errors={}, recommended="combined")))
+            return proc.return_value
+
+        with patch.dict(sys.modules, {"google.colab": colab, "torch": self.ns["torch"]}), \
+                patch.object(tempfile, "mkdtemp", side_effect=[str(work), str(output)]), \
+                patch.object(subprocess, "Popen") as proc, redirect_stdout(io.StringIO()):
+            proc.side_effect = launch
+            proc.return_value.__enter__.return_value.wait.return_value = 0
+            for cell in notebook["cells"]:
+                if cell["cell_type"] == "code":
+                    exec("".join(cell["source"]), ns)
+        for name in ("tensor_fusion", "tensor_fusion_profile", "tensor_sweep", "tensor_profile", "model"):
+            source = Path(f"python/rl/{name}.py")
+            self.assertEqual((work / source).read_text(encoding="utf-8"), (root / source).read_text(encoding="utf-8"))
+        with ZipFile(colab.files.download.call_args.args[0]) as z:
+            self.assertEqual(set(z.namelist()), {"small.json", "base.json", "run.log"})
+
     def test_side5_standalone_notebook(self):
         root = Path(__file__).resolve().parents[3]
         notebook = json.loads((root / "python/rl/TriLibGo_Side5.ipynb").read_text(encoding="utf-8"))
@@ -128,6 +159,7 @@ class TensorColabTests(unittest.TestCase):
                              ["384", "5", "256"])
             self.assertEqual(cmd[cmd.index("--simulations") + 1], "128")
             self.assertIn("--fp16-search", cmd)
+            self.assertEqual(cmd[cmd.index("--fusion") + 1], "off")
             self.assertNotIn("--continue-from", cmd)
             exec(cells["download"], ns)
             colab.files.download.assert_called_once()

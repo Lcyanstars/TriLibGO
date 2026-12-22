@@ -20,7 +20,7 @@ import torch.nn.functional as F
 from .config import ModelConfig, action_size_for_side
 from .model import build_model
 from .tensor_game import TensorGame
-from .tensor_match import by_seat, checkpoint_match, color_results
+from .tensor_match import by_seat, checkpoint_match, color_results, seat_action
 from .tensor_search import TensorSearch
 from .tensor_metrics import LearnerStats, fresh_predictions, game_summary
 
@@ -205,7 +205,7 @@ def arena(engine, decide, batch, horizon, search):
     player = 1 - 2 * (group % 2)
     greedy = (group % 4) >= 2
     state = game.new(batch)
-    zeros = torch.zeros(batch, game.n + 1, device=game.device)
+    zeros = torch.zeros(batch // 2, game.n + 1, device=game.device)
     for t in range(horizon):
         f = game.features(state)
         random = torch.rand(batch // 4, game.n + 1, device=game.device, generator=rng).repeat_interleave(4, 0)
@@ -213,13 +213,8 @@ def arena(engine, decide, batch, horizon, search):
             action = random.masked_fill(~f.legal, -1).argmax(1)
         else:
             random[:, :-1] += game.captures(state, f.liberties) * greedy[:, None]
-            opponent = random.masked_fill(~f.legal, -1).argmax(1)
-            if search:
-                predicted = decide(state, zeros).action
-            else:
-                logits, _ = engine.masked_policy_value(f)
-                predicted = logits.argmax(1)
-            action = torch.where(state[:, -4] == player, predicted, opponent)
+            action = random.masked_fill(~f.legal, -1).argmax(1)
+            action[t % 2::2] = seat_action(engine, decide, state, f, zeros, t % 2, search)
         state = game.step(state, action, f.liberties)
     margin = (game.ownership(state).sum(1) - game.komi) * player
     finished = state[:, -3] >= 2
@@ -397,6 +392,11 @@ def run(args):
     if args.fp16_search and args.search_backend == "reference":
         raise ValueError("The reference backend is the FP32 control")
     inference = deepcopy(model).half().requires_grad_(False) if args.fp16_search else model
+    if args.fusion != "off":
+        if device.type != "cuda" or not args.fp16_search or args.architecture != "transformer":
+            raise ValueError("--fusion requires a CUDA FP16 Transformer")
+        from .tensor_fusion import configure
+        configure(inference, args.fusion)
     search = TensorSearch(game, inference, args.simulations, backend=args.search_backend, rescale_q=args.baseline,
                           root_candidates=args.root_candidates)
     anchor_round = offset or min(120 if args.curriculum_rounds else 10, max(1, args.iterations // 2))
@@ -565,6 +565,8 @@ def run(args):
         elif not offset:
             game.set_komi(start_komi)
         model.eval()
+        del decide  # Release the full training graph before capturing evaluation graphs.
+        decide = decision_fn(search, args.games // 2, device.type == "cuda" and not args.eager)
         results = []
         for search_enabled in (False, True):
             results.extend(arena(search, decide, args.games, horizon, search_enabled))
@@ -576,7 +578,7 @@ def run(args):
                                                 map_location=device, weights_only=True))
             anchor = TensorSearch(game, opponent, args.simulations, backend=args.search_backend, rescale_q=True,
                                   root_candidates=args.root_candidates)
-            anchor_decide = decision_fn(anchor, args.games, device.type == "cuda" and not args.eager)
+            anchor_decide = decision_fn(anchor, args.games // 2, device.type == "cuda" and not args.eager)
             matches = {}
             for label in ("raw", "search"):
                 report, actions = checkpoint_match(search, anchor, decide, anchor_decide, args.games,
@@ -624,6 +626,8 @@ def arguments(argv=None):
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--evaluate", action="store_true", help="Paired raw and search games after training")
     parser.add_argument("--eager", action="store_true", help="Skip CUDA graph capture.")
+    parser.add_argument("--fusion", choices=("off", "rope", "gate", "combined", "all"), default="off",
+                        help="Experimental FP16 Transformer inference kernels. all adds residual RMSNorm.")
     parser.add_argument("--search-backend", choices=("reference", "torch", "triton"), default="torch")
     parser.add_argument("--fp16-search", action=argparse.BooleanOptionalAction,
                         help="FP16 self-play and evaluation, default on CUDA except the FP32 reference.")

@@ -403,21 +403,42 @@ class RotaryTransformerLayer(nn.Module):
         self.gate_up = nn.Linear(width, 2 * hidden, bias=False)
         self.down = nn.Linear(hidden, width, bias=False)
 
+    fusion = "off"
+
     def forward(self, x, xy):
         batch, n, width = x.shape
-        phase = (xy @ self.frequency).view(1, n, self.heads, 16)
-        c, s = phase.cos(), phase.sin()
-
-        def rotate(t):
-            a, b = t.chunk(2, dim=-1)
-            return torch.cat((a * c - b * s, b * c + a * s), dim=-1).transpose(1, 2)
-
         qkv = self.qkv(self.attn_norm(x)).view(batch, n, 3, self.heads, 32)
+        if self.fusion != "off":
+            from . import tensor_fusion
+            if self.training or torch.is_grad_enabled():
+                raise RuntimeError("Fused Transformer is for inference only")
         q, k, v = qkv.unbind(2)
-        ctx = F.scaled_dot_product_attention(rotate(q), rotate(k), v.transpose(1, 2))
-        x = x + self.projection(ctx.transpose(1, 2).reshape(batch, n, width))
-        gate, up = self.gate_up(self.ffn_norm(x)).chunk(2, dim=-1)
-        return x + self.down(F.silu(gate) * up)
+        if self.fusion in ("rope", "combined", "all"):
+            q, k = tensor_fusion.rotate(qkv, self.rope_cos, self.rope_sin)
+        else:
+            phase = (xy @ self.frequency).view(1, n, self.heads, 16)
+            c, s = phase.cos(), phase.sin()
+
+            def rotate(t):
+                a, b = t.chunk(2, dim=-1)
+                return torch.cat((a * c - b * s, b * c + a * s), dim=-1).transpose(1, 2)
+
+            q, k = rotate(q), rotate(k)
+
+        ctx = F.scaled_dot_product_attention(q, k, v.transpose(1, 2))
+        update = self.projection(ctx.transpose(1, 2).reshape(batch, n, width))
+        if self.fusion == "all":
+            x, normalized = tensor_fusion.add_norm(x, update, self.ffn_norm)
+        else:
+            x = x + update
+            normalized = self.ffn_norm(x)
+        gu = self.gate_up(normalized)
+        if self.fusion in ("gate", "combined", "all"):
+            hidden = tensor_fusion.gate(gu)
+        else:
+            gate, up = gu.chunk(2, dim=-1)
+            hidden = F.silu(gate) * up
+        return x + self.down(hidden)
 
 
 class TransformerBottleneck(nn.Module):

@@ -6,7 +6,7 @@
 
 ## 边长 5 的 GPU 选型
 
-[A100 40 GB 实测数据与短训配置](side5-a100.md)
+[A100 40 GB 实测数据与短训配置](side5-a100.md) · [推理融合测速](../python/rl/TriLibGo_Side5_Fusion.ipynb) · [模式说明与原理](side5-operators.md)
 
 把 [TriLibGo_Side5_Profile.ipynb](../python/rl/TriLibGo_Side5_Profile.ipynb) 上传到 Colab，选择可用的 GPU 后全部运行。以结果 JSON 中的设备名为准。无需训练包。默认依次启动四个独立进程，使用相同的局面池与根噪声。也可选 `models=base` 单独测主力模型。命令行单组示例如下。
 

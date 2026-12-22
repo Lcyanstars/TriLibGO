@@ -559,7 +559,52 @@ models = "small+base" #@param ["small+base", "small", "base", "large"]
 games = 128 #@param [64, 128, 256, 512] {type:"raw"}
 simulations = 128 #@param [64, 128, 256] {type:"raw"}
 repeats = 5 #@param [3, 5, 9] {type:"raw"}
-import json, shutil, subprocess, sys, tempfile
+""" + comparison_settings("fusion"))
+    notebook["cells"].extend(sources)
+    comparison_cells(root, notebook, add, "fusion")
+    return notebook
+
+
+def build_reuse(root: Path):
+    notebook, sources, add = standalone(root)
+    add("intro", """
+# 三气围棋 · 边长 5 · 算子融合、缓存和终局压缩
+
+选择 A100 或 H100 后全部运行。一次运行完成两组实验，最后下载一个 ZIP。无需训练包，全程使用初始权重，不进行梯度更新。
+
+**第一组 · 算子融合**。默认 Small 和 Base 分别测试 off（原版）、rope（旋转）、gate（门控）、combined（旋转和门控）、all（再加残差与 RMSNorm 融合）。每档预热后重复 5 次，取中位数，核对动作、策略、胜负值和权重刷新。fusion_models 选 skip 可跳过。
+
+**第二组 · 缓存和终局压缩**。默认 Small、128 盘、128 次模拟，初始贴目 5.5。按训练第一轮的开局比例完整生成 300 手自弈轨迹。第二组的 fusion 默认 off，单独测量缓存效果，不会自动套用第一组的推荐值。
+
+先录下原版局面和随机噪声，各模式重放相同的前、中、后段连续局面。每段默认 8 手，改成 0 可对照全部 300 手，耗时会明显增加。中后段用前一手预填缓存。强制开局仍按照实际随机着法推进，动作一致率比较的是搜索建议。压力测试单独固定末尾 25% 的盘为终局，不计入主结果。首次录图和预热时间单列。
+
+| 模式 | 含义 |
+|---|---|
+| original | 原版整手 CUDA Graph，速度基准 |
+| split | 按网络批量录图，保留所有推理 |
+| cache | 复用上一手胜出分支的原始网络输出 |
+| compact | 跳过已结束的棋局及搜索中的终局叶子 |
+| both | 同时启用两项优化 |
+
+关注 both 相对 original 的速度、实际减少的网络输入行数、动作一致率和策略总变差。分批计时包含 GPU 与 CPU 的同步、缓存查询、补齐及还原顺序。初始模型的表现不能代表成熟模型。默认关闭其他算子融合，以便隔离变量。最后自动下载 JSON 和日志。
+""", True)
+    add("settings", """
+#@title 1 · 融合与首轮自弈对照设置
+fusion_models = "small+base" #@param ["small+base", "small", "base", "large", "skip"]
+repeats = 5 #@param [3, 5, 9] {type:"raw"}
+models = "small" #@param ["small", "base", "small+base", "large"]
+games = 128 #@param [64, 128, 256] {type:"raw"}
+simulations = 128 #@param [64, 128] {type:"raw"}
+window = 8 #@param [8, 16, 32, 0] {type:"raw"}
+fusion = "off" #@param ["off", "rope", "gate", "combined", "all"]
+""" + comparison_settings("reuse"))
+    notebook["cells"].extend(sources)
+    comparison_cells(root, notebook, add, "reuse")
+    return notebook
+
+
+def comparison_settings(kind):
+    return """import json, shutil, subprocess, sys, tempfile
 from pathlib import Path
 from google.colab import files
 import torch
@@ -571,23 +616,39 @@ def write_source(name, content):
     p = work / name
     p.parent.mkdir(exist_ok=True, parents=True)
     p.write_text(content, encoding="utf-8")
-""")
-    notebook["cells"].extend(sources)
+""".replace("s5_fusion_", f"s5_{kind}_")
+
+
+def comparison_cells(root, notebook, add, kind):
     code = ["#@title 2.4 · 写入测速代码"]
-    for name in ("tensor_profile", "tensor_sweep", "tensor_fusion_profile"):
+    modules = ["tensor_profile", "tensor_sweep", "tensor_fusion_profile"]
+    if kind == "reuse":
+        modules.extend(["tensor_reuse", "tensor_reuse_profile"])
+        tasks = """
+tasks = []
+if fusion_models != "skip":
+    tasks.extend(("fusion", m, "fusion_" + m, ["--repeats", str(repeats)]) for m in fusion_models.split("+"))
+tasks.extend(("reuse", m, "reuse_" + m, ["--window", str(window), "--fusion", fusion]) for m in models.split("+"))
+"""
+    else:
+        tasks = 'tasks = [("fusion", m, m, ["--repeats", str(repeats)]) for m in models.split("+")]'
+    for name in modules:
         path = f"python/rl/{name}.py"
         code.append(f"write_source({path!r}, r'''{(root / path).read_text(encoding='utf-8')}''')")
-    add("fusion-source", "\n".join(code))
+    add(kind + "-source", "\n".join(code))
     notebook["cells"][-1]["metadata"]["cellView"] = "form"
     add("measure", """
 #@title 3 · 验证数值及完整搜索速度
 output = Path(tempfile.mkdtemp(prefix="results_", dir=work))
 print("结果目录", output)
+TASKS
 with (output / "run.log").open("w", encoding="utf-8") as log:
-    for preset in models.split("+"):
-        cmd = [sys.executable, "-u", "-m", "python.rl.tensor_fusion_profile",
+    for experiment, preset, name, args in tasks:
+        print("开始", experiment, preset, flush=True)
+        print(experiment, preset, file=log, flush=True)
+        cmd = [sys.executable, "-u", "-m", f"python.rl.tensor_{experiment}_profile",
                "--preset", preset, "--games", str(games), "--simulations", str(simulations),
-               "--repeats", str(repeats), "--output", str(output / (preset + ".json"))]
+               *args, "--output", str(output / (name + ".json"))]
         with subprocess.Popen(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, encoding="utf-8", errors="replace") as proc:
             try:
@@ -600,17 +661,22 @@ with (output / "run.log").open("w", encoding="utf-8") as log:
                 raise
             if proc.wait():
                 print(preset, "未完成，详见日志。")
-""")
+""".replace("TASKS", tasks.strip()))
     add("download", """
 #@title 4 · 汇总和下载
 for path in sorted(output.glob("*.json")):
     report = json.loads(path.read_text(encoding="utf8"))
-    print(report["preset"], "建议 fusion =", report.get("recommended", "无有效结果"),
-          "失败项", list(report["errors"]))
+    if "modes" in report:
+        print(report["preset"], "已完成", list(report["modes"]), "失败项", list(report["errors"]))
+        for key, data in report["modes"].items():
+            stress = data["windows"]["stress_25"]
+            print(key, "25% 终局压力测试", round(stress["hands_per_second"], 1), "有效手/秒")
+    else:
+        print(report["preset"], "建议 fusion =", report.get("recommended", "无有效结果"),
+              "失败项", list(report["errors"]))
 archive = shutil.make_archive(str(work / f"TriLibGo_{work.name}_{output.name}"), "zip", output)
 files.download(archive)
 """)
-    return notebook
 
 
 def build_profile(root: Path):
@@ -739,6 +805,8 @@ if __name__ == "__main__":
     if not args.continue_from:
         outputs.append((build_side5(root), [root / "python/rl/TriLibGo_Side5.ipynb",
                                             root / "artifacts/colab/TriLibGo_Side5.ipynb"]))
+        outputs.append((build_reuse(root), [root / "python/rl/TriLibGo_Side5_Reuse.ipynb",
+                                           root / "artifacts/colab/TriLibGo_Side5_Reuse.ipynb"]))
         outputs.append((build_fusion(root), [root / "python/rl/TriLibGo_Side5_Fusion.ipynb",
                                            root / "artifacts/colab/TriLibGo_Side5_Fusion.ipynb"]))
         outputs.append((build_profile(root), [root / "python/rl/TriLibGo_Side5_Profile.ipynb",

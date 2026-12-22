@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 from zipfile import ZipFile
 
-from python.tools.package_tensor_colab import build, build_fusion, build_profile, build_side5
+from python.tools.package_tensor_colab import build, build_fusion, build_profile, build_reuse, build_side5
 
 
 class TensorColabTests(unittest.TestCase):
@@ -85,20 +85,38 @@ class TensorColabTests(unittest.TestCase):
             self.assertEqual(z.read("run.log"), b"test log" * 4)
 
     def test_standalone_fusion_comparison(self):
+        self.run_comparison("fusion", build_fusion, ["small", "base"])
+
+    def test_standalone_reuse_comparison(self):
+        self.run_comparison("reuse", build_reuse, ["fusion_small", "fusion_base", "reuse_small"])
+
+    def run_comparison(self, kind, builder, presets):
         root = Path(__file__).resolve().parents[3]
-        notebook = json.loads((root / "python/rl/TriLibGo_Side5_Fusion.ipynb").read_text(encoding="utf-8"))
-        self.assertEqual(notebook, build_fusion(root))
+        path = root / f"python/rl/TriLibGo_Side5_{kind.title()}.ipynb"
+        notebook = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(notebook, builder(root))
         work = self.ns["work"]
         output = work / "results"
         output.mkdir()
         ns, colab = {}, MagicMock()
 
+        launched = []
+
         def launch(cmd, **kwargs):
-            self.assertIn("python.rl.tensor_fusion_profile", cmd)
+            experiment = "reuse" if "--window" in cmd else "fusion"
+            self.assertIn(f"python.rl.tensor_{experiment}_profile", cmd)
             self.assertNotIn("python.rl.tensor_train", cmd)
             preset = cmd[cmd.index("--preset") + 1]
             path = Path(cmd[cmd.index("--output") + 1])
-            path.write_text(json.dumps(dict(preset=preset, errors={}, recommended="combined")))
+            row = dict(preset=preset, errors={}, recommended="combined")
+            launched.append(path.stem)
+            if experiment == "fusion":
+                self.assertEqual(cmd[cmd.index("--repeats") + 1], "5")
+            else:
+                self.assertEqual(cmd[cmd.index("--window") + 1], "8")
+                self.assertEqual(cmd[cmd.index("--fusion") + 1], "off")
+                row.update(modes=dict(original=dict(windows=dict(stress_25=dict(hands_per_second=100.)))))
+            path.write_text(json.dumps(row))
             return proc.return_value
 
         with patch.dict(sys.modules, {"google.colab": colab, "torch": self.ns["torch"]}), \
@@ -109,11 +127,13 @@ class TensorColabTests(unittest.TestCase):
             for cell in notebook["cells"]:
                 if cell["cell_type"] == "code":
                     exec("".join(cell["source"]), ns)
-        for name in ("tensor_fusion", "tensor_fusion_profile", "tensor_sweep", "tensor_profile", "model"):
+        self.assertEqual(launched, presets)
+        for name in (f"tensor_{kind}", f"tensor_{kind}_profile", "tensor_fusion_profile",
+                     "tensor_sweep", "tensor_profile", "model"):
             source = Path(f"python/rl/{name}.py")
             self.assertEqual((work / source).read_text(encoding="utf-8"), (root / source).read_text(encoding="utf-8"))
         with ZipFile(colab.files.download.call_args.args[0]) as z:
-            self.assertEqual(set(z.namelist()), {"small.json", "base.json", "run.log"})
+            self.assertEqual(set(z.namelist()), {name + ".json" for name in presets} | {"run.log"})
 
     def test_side5_standalone_notebook(self):
         root = Path(__file__).resolve().parents[3]

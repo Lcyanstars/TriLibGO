@@ -84,9 +84,12 @@ class TensorSearch:
         logits, value = self.masked_policy_value(f)
         return logits.log_softmax(-1), value
 
-    def evaluate(self, state: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+    def evaluate(self, state: Tensor, reuse=None, parent=None, chosen=None) -> tuple[Tensor, Tensor, Tensor]:
         f = self.game.features(state)
-        prior, value = self._prior(f)
+        if reuse is None:
+            prior, value = self._prior(f)
+        else:
+            prior, value = reuse.leaf(state, f, parent, chosen)
         terminal = state[:, -3] >= 2
         if self.kernels is not None:
             scores = self.kernels.terminal_scores(state, self.score_adj)
@@ -124,10 +127,10 @@ class TensorSearch:
         return parent, chosen
 
     @torch.no_grad()
-    def decide(self, state: Tensor, noise: Tensor) -> Decision:
+    def decide(self, state: Tensor, noise: Tensor, *, reuse=None) -> Decision:
         game = self.game
         f = game.features(state)
-        logp, estimate = self._prior(f)
+        logp, estimate = self._prior(f) if reuse is None else reuse.root(state, f)
         ranking = logp + noise
         batch, actions = logp.shape
         device = state.device
@@ -139,7 +142,7 @@ class TensorSearch:
         safe = torch.where(valid, candidates, candidates[:, :1])
         first = game.step(state.repeat_interleave(roots, 0), safe.flatten(),
                           f.liberties.repeat_interleave(roots, 0))
-        prior, value, liberties = self.evaluate(first)
+        prior, value, liberties = self.evaluate(first, reuse, chosen=safe.flatten())
         slots = sum(count for _, count in self.stages)
         size = batch * roots
         states = first.new_zeros(size, slots, first.shape[-1])
@@ -163,7 +166,7 @@ class TensorSearch:
                 # opposite perspective. Slot zero doubles as the null link.
                 parent, chosen = self._select(row, slot, links, probs, visits, totals)
                 leaf = game.step(states[row, parent], chosen, libs[row, parent])
-                prior, value, liberties = self.evaluate(leaf)
+                prior, value, liberties = self.evaluate(leaf, reuse, parent, chosen)
                 states[:, slot], libs[:, slot], probs[:, slot] = leaf, liberties, prior
                 # Avoid a host scalar tensor in index_put_ during CUDA capture.
                 links[row, parent, chosen] = torch.full_like(parent, slot)
@@ -187,6 +190,8 @@ class TensorSearch:
                 rank = ranking.gather(1, candidates) + self.q_scale * branch_q
             winners = rank.topk(width // 2, dim=1).indices
             candidates = candidates.gather(1, winners)
+            if reuse is not None:
+                reuse.advance(winners, states, links)
             if width > 2:
                 keep = (winners + torch.arange(batch, device=device)[:, None] * width).flatten()
                 states, libs, probs, links, visits, totals, ancestry = (

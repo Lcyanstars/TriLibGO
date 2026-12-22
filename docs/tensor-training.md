@@ -4,6 +4,28 @@
 
 [边长 3 参数、240 轮训练曲线与评测](side3-training.md) · [边长 5 Transformer 验证 Notebook](../python/rl/TriLibGo_Side5.ipynb)
 
+## 首轮缓存与终局压缩对照
+
+[TriLibGo_Side5_Reuse.ipynb](../python/rl/TriLibGo_Side5_Reuse.ipynb) 在单个 GPU 运行时内依次完成算子融合对照、首轮自弈缓存对照与打包。无需原有训练包。第一组默认复现原来的 Small 和 Base 五档融合测速，输出 `fusion_small.json` 与 `fusion_base.json`，可设 `fusion_models=skip` 跳过。第二组输出 `reuse_small.json`，默认用初始 Small、128 盘、每手 128 次模拟，贴目 5.5，关闭额外算子融合。对照期间权重固定，不做梯度更新。第二组的命令行等价入口如下。
+
+```bash
+python -m python.rl.tensor_reuse_profile --preset small --games 128 --simulations 128 --window 8 --output artifacts/tensor/reuse/small.json
+```
+
+先按第一轮的混合开局比例生成完整的 300 手轨迹。各模式重放相同的局面、贴目和 Gumbel 噪声。默认取第 1–8、147–154、293–300 手，中后段用前一手预填缓存。设 `window=0` 可重放全部 300 手。动作一致率比较活跃局面的搜索建议，含开局时会被强制随机着法覆盖的建议。若某个建议与原版不同，下一步仍回到原版局面，防止后续比较因局面分叉失去可比性。
+
+| 模式 | 工作量与时间 |
+|---|---|
+| original | 生产路径，整手 CUDA Graph。 |
+| split | 搜索由 Python 调度，按批量重放网络图，保留全部推理。用来衡量调度成本。 |
+| cache | 沿上一手胜出分支复用未加噪声的原始策略和价值，不继承访问次数和 Q 值。 |
+| compact | 对已结束的整盘及树内双停节点跳过网络，仍按规则计算终局分数。 |
+| both | 合并两项优化，按未命中量选推理批量。 |
+
+缓存逐盘核对完整根状态，含前一盘面、行棋方、停着次数和上一手。匹配后沿原树的动作链接查找同一路径。换权重、换贴目或开局着法偏离预测时，对应缓存失效。缓存仅用于实验，正式训练仍使用整手图。
+
+`summary.speedup` 以 original 为基准，包含缓存查询、动态索引同步、补齐及还原结果的成本。命中率、终局占比、补齐比例和实际减少的推理行数都以原计划推理行数为分母。请同时比较 `action_agreement` 和 `mean_tv`。显存记录是同进程内保留原版图与已捕获分批图时的峰值。压力窗口 `stress_25` 让末尾四分之一的棋局固定为已结束，保留其他棋局的原始状态，单独报告，排除在主结果之外。初始权重的命中率与双停率不能代替成熟模型的测量。
+
 ## 边长 5 的 GPU 选型
 
 [A100 40 GB 实测数据与短训配置](side5-a100.md) · [推理融合测速](../python/rl/TriLibGo_Side5_Fusion.ipynb) · [模式说明与原理](side5-operators.md)

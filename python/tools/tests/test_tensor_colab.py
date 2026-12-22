@@ -167,6 +167,8 @@ class TensorColabTests(unittest.TestCase):
                                            komi=5.5, next_komi=5.5, unresolved_caps=128, value_mse=None,
                                            loss=5.5, policy_kl=0.1, positions_per_second=300,
                                            fresh=dict(middle=dict(top1_agreement=.3, value_accuracy=None, decisive=0)),
+                                           reuse=dict(hit_fraction=.1, terminal_fraction=.2, padding_fraction=.05,
+                                                      saved_fraction=.25, executed=75, scheduled=100),
                                            learner=dict(grad_clip_fraction=.8),
                                            games_summary=dict(all=dict(mean_plies=300, threefold_games=3)),
                                            peak_allocated_mb=400, peak_reserved_mb=500))]
@@ -176,10 +178,15 @@ class TensorColabTests(unittest.TestCase):
                              ["5", "128", "20"])
             self.assertEqual(cmd[cmd.index("--architecture") + 1], "transformer")
             self.assertEqual([cmd[cmd.index(k) + 1] for k in ("--channels", "--blocks", "--batch-size")],
-                             ["384", "5", "256"])
+                             ["256", "3", "256"])
             self.assertEqual(cmd[cmd.index("--simulations") + 1], "128")
             self.assertIn("--fp16-search", cmd)
-            self.assertEqual(cmd[cmd.index("--fusion") + 1], "off")
+            self.assertEqual(cmd[cmd.index("--fusion") + 1], "all")
+            self.assertEqual(cmd[cmd.index("--reuse") + 1], "both")
+            self.assertEqual(cmd[cmd.index("--search-backend") + 1], "triton")
+            self.assertNotIn("--eager", cmd)
+            self.assertIn("--verify-search", cmd)
+            self.assertTrue((work / "python/rl/tensor_reuse.py").is_file())
             self.assertNotIn("--continue-from", cmd)
             exec(cells["download"], ns)
             colab.files.download.assert_called_once()

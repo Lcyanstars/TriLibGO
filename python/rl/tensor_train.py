@@ -21,6 +21,7 @@ from .config import ModelConfig, action_size_for_side
 from .model import build_model
 from .tensor_game import TensorGame
 from .tensor_match import by_seat, checkpoint_match, color_results, seat_action
+from .tensor_reuse import InferenceBatches, ReuseSearch
 from .tensor_search import TensorSearch
 from .tensor_metrics import LearnerStats, fresh_predictions, game_summary
 
@@ -356,6 +357,8 @@ def run(args):
         raise ValueError("Training counts must be positive")
     if args.checkpoint and (not args.baseline or args.throughput):
         raise ValueError("Rolling checkpoints require baseline training")
+    if args.reuse != "off" and args.search_backend == "reference":
+        raise ValueError("--reuse requires the torch or triton search backend")
     if min(args.channels, args.blocks) < 1 or args.curriculum_rounds < 0:
         raise ValueError("Invalid model size or curriculum length")
     torch.manual_seed(args.seed)
@@ -421,7 +424,15 @@ def run(args):
               f"cuda={torch.version.cuda} free_mib={free/2**20:.0f}", flush=True)
         torch.cuda.reset_peak_memory_stats(device)
     start = time.perf_counter()
-    decide = decision_fn(search, args.games, device.type == "cuda" and not args.eager)
+    capture = device.type == "cuda" and not args.eager
+    if args.reuse == "off":
+        decide = decision_fn(search, args.games, capture)
+    else:
+        # Compaction changes the inference batch size, so only capture the network.
+        decide = ReuseSearch(search, args.reuse, InferenceBatches(search, capture=capture))
+        print(f"fusion={args.fusion} reuse={args.reuse} capture_buckets={capture}", flush=True)
+        decide.batches.warmup(search, args.games)
+        print(f"inference_buckets={sorted(decide.batches.graphs)}", flush=True)
     sync(device)
     print(f"device={device} games={args.games} vertices={game.n} setup={time.perf_counter()-start:.2f}s", flush=True)
     if args.verify_search:
@@ -435,6 +446,9 @@ def run(args):
     for step in range(1, args.iterations + 1):
         iteration = offset + step
         model.eval()
+        if args.reuse != "off":
+            # Discard validation/previous rollout predictions, retain in-place graph buffers.
+            decide.reset()
         if device.type == "cuda" and args.baseline:
             torch.cuda.reset_peak_memory_stats(device)
         round_start = start = time.perf_counter()
@@ -501,6 +515,13 @@ def run(args):
                        certified_caps=int((~chunk.terminal & chunk.certified).sum()),
                        unresolved_caps=int((~chunk.terminal & ~chunk.certified).sum()),
                        peak_allocated_mb=0)
+        if args.reuse != "off":
+            counts = decide.counts()
+            scheduled = counts["scheduled"]
+            metrics["reuse"] = dict(counts, hit_fraction=counts["hits"] / scheduled,
+                                    terminal_fraction=counts["terminal"] / scheduled,
+                                    padding_fraction=counts["padding"] / scheduled,
+                                    saved_fraction=1 - counts["executed"] / scheduled)
         if args.baseline:
             training_moves = int(chunk.trainable.sum())
             available = chunk.trainable & known
@@ -629,6 +650,8 @@ def arguments(argv=None):
     parser.add_argument("--fusion", choices=("off", "rope", "gate", "combined", "all"), default="off",
                         help="Experimental FP16 Transformer inference kernels. all adds residual RMSNorm.")
     parser.add_argument("--search-backend", choices=("reference", "torch", "triton"), default="torch")
+    parser.add_argument("--reuse", choices=("off", "split", "cache", "compact", "both"), default="off",
+                        help="Self-play only. Cache predictions, compact terminal rows, or do both.")
     parser.add_argument("--fp16-search", action=argparse.BooleanOptionalAction,
                         help="FP16 self-play and evaluation, default on CUDA except the FP32 reference.")
     parser.add_argument("--verify-search", action="store_true", help="Compare with eager FP32 before timing.")

@@ -157,15 +157,10 @@ def run(device, output, preset="small", games=128, sims=128, length=8, horizon=3
             print(f"测试 {mode}", flush=True)
             if mode == "split" and cuda:
                 # Share immutable model buffers and the same bucket graphs across dynamic modes.
-                f = game.features(game.new(1))
-                sizes = set()
-                for maximum in [games] + [games * w for w, _ in search.stages]:
-                    sizes.update(batches.bucket(k, maximum) for k in range(1, maximum + 1))
                 start = time.perf_counter()
-                for size in sorted(sizes):
-                    batches(f.planes.expand(size, -1, -1), f.globals.expand(size, -1))
+                batches.warmup(search, games)
                 sync(device)
-                report.update(buckets=sorted(sizes), bucket_setup_seconds=time.perf_counter() - start)
+                report.update(buckets=sorted(batches.graphs), bucket_setup_seconds=time.perf_counter() - start)
             decide = reference if mode == "original" else ReuseSearch(search, mode, batches)
             if cuda:
                 torch.cuda.reset_peak_memory_stats()

@@ -103,7 +103,7 @@ def write_source(name, content):
     add("settings", settings)
     paths = ["python/__init__.py"] + ["python/rl/" + name + ".py" for name in
                                      ("__init__", "config", "topology", "model", "tensor_game",
-                                      "tensor_search", "tensor_kernels", "tensor_fusion", "tensor_match", "tensor_metrics", "tensor_train")]
+                                      "tensor_search", "tensor_kernels", "tensor_fusion", "tensor_reuse", "tensor_match", "tensor_metrics", "tensor_train")]
     for i, names in enumerate((paths[:4], paths[4:6], paths[6:])):
         source = [f"#@title 2.{i+1} · 写入源码（可展开查看）"]
         for name in names:
@@ -388,11 +388,15 @@ def build_side5(root: Path):
                    if isinstance(node, ast.Assign) and node.targets[0].id == "PRESETS")
     notebook, sources, add = standalone(root)
     add("intro", """
-# 三气围棋 · 边长 5 Transformer
+# 三气围棋 · 边长 5 · Small Transformer · R1–20
 
-选择 GPU 运行时后点「全部运行」。默认从零运行 **20 轮验证**，末轮与第 10 轮换色对战。验证通过后可加载结果包并把 stop_round 改到 360。选用 H100 时同样不需要安装依赖。
+选择 GPU 运行时，点「全部运行」。默认从零训练 **20 轮，共 2,560 盘**，之后用 R20 与 R10 换色对战。无需安装依赖或上传旧权重。
 
-用 TriLibGo_Side5_Fusion.ipynb 对比推理融合。fusion 默认 off，可按同型号显卡的实测建议选择。只优化 Transformer 的自弈与评测推理，GNN 请保留 off。默认 base 为 384 通道、5 个嵌套残差块，每块含 2 层 6 头注意力、二维可学习 RoPE 和 SwiGLU。训练样本随机旋转、镜像。small 为 256 通道 3 块，large 为 512 通道 8 块，gnn 为原来的 96 通道 10 块 GNN。各档存档互不兼容。默认每轮 128 盘，每盘最多 300 手。每手默认 128 次模拟、最多 16 个候选。FP16 搜索，FP32 更新。初始黑贴白 5.5 目，只有正常组参与动态贴目。
+Small 使用 256 通道、3 个嵌套残差块。每轮 128 盘，每盘最多 300 手，每手 128 次模拟、最多 16 个候选。FP16 搜索，FP32 更新，训练样本随机旋转、镜像。初始黑贴白 5.5 目，只有正常组参与动态贴目。
+
+- `fusion=all` 开启 RoPE、SwiGLU 门控和残差加 RMSNorm 融合。自弈与评测都使用 Triton。切换 GNN 时请把 fusion 设为 off。
+- `reuse=both` 在自弈中复用上手搜索的预测，跳过终局推理，按批量大小捕获 CUDA Graph。每轮清空预测，保留计算图。评测按执子方分批，模型各用独立的搜索图。
+- 日志中的命中、终局和填充均按原定推理量计算，净节省已扣除填充。此前的测速只用了随机权重，本次逐轮统计完整自弈。
 
 | 轮次 | 正常开局 | 加倍探索 | 均匀随机 |
 |---|---|---|---|
@@ -406,11 +410,12 @@ def build_side5(root: Path):
 """, True)
     add("settings", """
 #@title 1 · 设备与训练设置
-preset = "base" #@param ["base", "small", "large", "gnn"]
+preset = "small" #@param ["base", "small", "large", "gnn"]
 games = 128 #@param [32, 64, 128, 256, 512, 1024] {type:"raw"}
 simulations = 128 #@param [64, 128, 256] {type:"raw"}
 batch_size = 256 #@param [128, 256, 512, 1024] {type:"raw"}
-fusion = "off" #@param ["off", "rope", "gate", "combined", "all"]
+fusion = "all" #@param ["off", "rope", "gate", "combined", "all"]
+reuse = "both" #@param ["off", "split", "cache", "compact", "both"]
 architecture, channels, blocks = PRESET_TABLE[preset]
 if architecture != "transformer" and fusion != "off":
     raise ValueError("GNN 请设置 fusion = off。")
@@ -460,6 +465,7 @@ if stop_round <= offset or (offset == 0 and stop_round < 2):
     raise ValueError("请将 stop_round 设为大于已有轮数的目标轮次，从零训练至少两轮。")
 print(torch.cuda.get_device_name(0), torch.__version__)
 print(f"训练第 {offset+1} 到 {stop_round} 轮，共 {(stop_round-offset)*games:,} 盘。")
+print(f"{preset}  {channels} 通道 × {blocks} 块  每轮 {games} 盘  每手 {simulations} 次模拟  fusion={fusion}  reuse={reuse}  CUDA Graph={cuda_graph}")
 print("滚动存档", checkpoint)
 def write_source(name, content):
     p = work / name
@@ -473,7 +479,7 @@ output = Path(tempfile.mkdtemp(prefix="run_", dir=work))
 cmd = [sys.executable, "-u", "-m", "python.rl.tensor_train", "--device", "cuda",
        "--baseline", "--side", "5", "--architecture", architecture, "--simulations", str(simulations),
        "--channels", str(channels), "--blocks", str(blocks), "--batch-size", str(batch_size),
-       "--fusion", fusion,
+       "--fusion", fusion, "--reuse", reuse,
        "--search-backend", "triton", "--verify-search",
        "--fp16-search", "--games", str(games), "--iterations", str(stop_round-offset),
        "--checkpoint", str(checkpoint), "--output", str(output)]
@@ -509,6 +515,10 @@ with (output / "run.log").open("w", encoding="utf-8") as log, subprocess.Popen(
                   f"损失 {m['loss']:.3f}  策略 KL {m['policy_kl']:.3f}  胜负 MSE {round(mse, 3) if mse is not None else '暂无'}  "
                   f"{m['positions_per_second']:.1f} 手/秒  分配/预留峰值 {m['peak_allocated_mb']:.0f}/{m['peak_reserved_mb']:.0f} MiB  "
                   f"预计剩余训练 {eta:.2f} 小时（不含评测与存档）", flush=True)
+            if "reuse" in m:
+                r = m["reuse"]
+                print(f"命中 {pct(r['hit_fraction'])}  终局 {pct(r['terminal_fraction'])}  填充 {pct(r['padding_fraction'])}  "
+                      f"净节省 {pct(r['saved_fraction'])}  实际推理 {r['executed']:,}/{r['scheduled']:,}", flush=True)
             mid, board = m["fresh"]["middle"], m["games_summary"]["all"]
             print(f"中盘策略首选一致 {pct(mid['top1_agreement'])}  胜负预测正确 {pct(mid['value_accuracy'])}（{mid['decisive']} 盘）  "
                   f"梯度裁剪 {pct(m['learner']['grad_clip_fraction'])}  平均 {board['mean_plies']:.1f} 手  "
@@ -529,8 +539,10 @@ print(f"训练与评测共 {elapsed / 60:.1f} 分钟")
     add("download", """
 #@title 4 · 下载本段完整结果
 archive = shutil.make_archive(str(work / f"TriLibGo_tensor_s5_{preset}_{offset+1}_{stop_round}_{output.name}"), "zip", output)
+print("结果包", archive, f"（{Path(archive).stat().st_size / 2**20:.1f} MiB）")
 if save_to_drive:
-    shutil.copy2(archive, backup)
+    print("Drive 副本", shutil.copy2(archive, backup))
+print("若浏览器未保存，请在断开运行时前重跑第 4 格，或从左侧文件面板下载上面的 ZIP。")
 files.download(archive)
 """)
     return notebook
@@ -623,7 +635,7 @@ def comparison_cells(root, notebook, add, kind):
     code = ["#@title 2.4 · 写入测速代码"]
     modules = ["tensor_profile", "tensor_sweep", "tensor_fusion_profile"]
     if kind == "reuse":
-        modules.extend(["tensor_reuse", "tensor_reuse_profile"])
+        modules.append("tensor_reuse_profile")
         tasks = """
 tasks = []
 if fusion_models != "skip":

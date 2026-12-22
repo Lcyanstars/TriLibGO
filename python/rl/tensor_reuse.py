@@ -1,4 +1,4 @@
-"""Experimental cross-turn NN output reuse, with new visits and noise at every root."""
+"""Cross-turn NN output reuse, with new visits and noise at every root."""
 
 import torch
 
@@ -6,11 +6,12 @@ import torch
 class InferenceBatches:
     """Independent graphs per bucket. Consume the output before replaying the same graph."""
 
-    def __init__(self, search, minimum=32):
+    def __init__(self, search, minimum=32, *, capture=True):
         if search.inference is None or minimum < 1:
             raise ValueError("Expected policy_value and a positive minimum bucket")
         self.inference = search.inference
         self.minimum = minimum
+        self.capture = capture
         self.graphs = {}
         self.stream = None
 
@@ -21,12 +22,24 @@ class InferenceBatches:
         step = max(self.minimum, (1 << (count - 1).bit_length()) // 8)
         return min(maximum, ((count + step - 1) // step) * step)
 
+    @torch.no_grad()
+    def warmup(self, search, games):
+        """Capture all possible inference sizes before timing a rollout."""
+        if not self.capture or search.game.device.type != "cuda":
+            return
+        f = search.game.features(search.game.new(1))
+        sizes = set()
+        for maximum in [games] + [games * w for w, _ in search.stages]:
+            sizes.update(self.bucket(k, maximum) for k in range(1, maximum + 1))
+        for size in sorted(sizes):
+            self(f.planes.expand(size, -1, -1), f.globals.expand(size, -1))
+
     def _forward(self, planes, globals_):
         logits, value = self.inference(planes, globals_)
         return torch.cat((logits.float(), value.float()[:, None]), 1)
 
     def __call__(self, planes, globals_):
-        if not planes.is_cuda:
+        if not self.capture or not planes.is_cuda:
             return self._forward(planes, globals_)
         size = len(planes)
         if size not in self.graphs:

@@ -1,4 +1,10 @@
+from contextlib import redirect_stdout
+import io
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from zipfile import ZipFile
 from unittest.mock import patch
 
 import torch
@@ -8,6 +14,7 @@ from python.rl.model import build_model
 from python.rl.tensor_game import TensorGame
 from python.rl.tensor_reuse import InferenceBatches, ReuseSearch
 from python.rl.tensor_search import TensorSearch
+from python.rl.tensor_train import arguments, run
 from python.rl.tensor_reuse_profile import summarize, windows
 
 
@@ -57,6 +64,33 @@ class ReuseTests(unittest.TestCase):
         modes["both"].reset()
         modes["both"](state, noise)
         self.assertEqual(modes["both"].counts()["hits"], 0)
+
+    def test_train_with_reuse_resets_round_counters_and_saves_evaluation(self):
+        with TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
+            output = Path(directory) / "run"
+            checkpoint = Path(directory) / "latest.zip"
+            args = arguments(["--baseline", "--side", "5", "--device", "cpu", "--games", "4",
+                              "--channels", "64", "--blocks", "1", "--simulations", "64",
+                              "--steps", "1", "--batch-size", "8", "--iterations", "2", "--horizon", "6",
+                              "--reuse", "both", "--verify-search", "--output", str(output),
+                              "--checkpoint", str(checkpoint)])
+            run(args)
+            with ZipFile(checkpoint) as archive:
+                settings = json.loads(archive.read("settings.json"))
+                self.assertEqual(settings["reuse"], "both")
+                self.assertEqual(settings["curriculum_rounds"], 360)
+                self.assertIn("optimizer_2.pt", archive.namelist())
+                metrics = [json.loads(line) for line in archive.read("metrics.jsonl").splitlines()]
+            self.assertEqual(len(metrics), 2)
+            for row in metrics:
+                counts = row["reuse"]
+                self.assertEqual(counts["scheduled"], 4 * 6 * 65)
+                self.assertGreater(counts["root_hits"], 0)
+                self.assertAlmostEqual(counts["saved_fraction"], counts["hit_fraction"] +
+                                       counts["terminal_fraction"] - counts["padding_fraction"])
+            matches = json.loads((output / "matches.json").read_text())
+            self.assertEqual(matches["search"]["anchor_round"], 1)
+            self.assertEqual(matches["search"]["candidate_round"], 2)
 
     def test_all_finished_skips_inference(self):
         state = self.game.new(4)
@@ -111,9 +145,13 @@ class ReuseTests(unittest.TestCase):
     @torch.no_grad()
     def test_cuda_bucket_replay(self):
         game = TensorGame(3, torch.device("cuda"), liberty_planes=True)
-        search = TensorSearch(game, self.model.cuda().half(), 64, backend="triton",
+        from python.rl.tensor_fusion import configure
+        model = self.model.cuda().half().requires_grad_(False)
+        configure(model, "all")
+        search = TensorSearch(game, model, 64, backend="triton",
                               root_candidates=16, rescale_q=True)
         d = ReuseSearch(search, "both")
+        d.batches.warmup(search, 8)
         state = game.new(8)
         state[-2:, -3] = 2
         for t in range(3):
@@ -123,3 +161,11 @@ class ReuseTests(unittest.TestCase):
             self.assertLess(float((ref.target - actual.target).abs().sum(1).mean()), .02)
             state = ref.next_state
         self.assertGreater(d.counts()["hits"], 0)
+        updated = {name: t.clone() for name, t in model.state_dict().items()}
+        updated["stem.weight"].mul_(.5)
+        model.load_state_dict(updated)
+        d.clear_counts()
+        ref = search.decide(state, noise)
+        actual = d(state, noise)
+        self.assertEqual(d.counts()["hits"], 0)
+        self.assertLess(float((ref.target - actual.target).abs().sum(1).mean()), .02)

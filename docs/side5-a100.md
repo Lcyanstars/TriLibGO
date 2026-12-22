@@ -2,6 +2,8 @@
 
 建议先用 [训练 Notebook](../python/rl/TriLibGo_Side5.ipynb) 选 `preset=small`，其余保留默认值。128 盘并行、每手 128 次模拟、更新批量 256，从零跑 20 轮共 2,560 盘。预计训练 35.4 分钟，末尾带搜索评测约 4.8 分钟。建议留出额外时间用于环境启动、验证、存档与下载。
 
+[Transformer 算子优化推导与开源实现对照](side5-operators.md)
+
 ## 实测
 
 2026-12-21 的 Colab 结果包 `TriLibGo_s5_profile_iqe00mbl_results_xhdvx_43.zip`，运行代码 `447c62b`。设备 NVIDIA A100-SXM4-40GB，PyTorch 2.14.1+cu130。共完成 40/40 组搜索、15/16 组更新。Large 单独测更新批量 1024 时显存不足。

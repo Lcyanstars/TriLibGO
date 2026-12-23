@@ -30,6 +30,7 @@ class ModelConfig:
     score_head_channels: int = 32
     liberty_head_channels: int = 32
     action_size: int = 97
+    boundary_features: bool = False
 
 
 @dataclass

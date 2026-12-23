@@ -499,14 +499,27 @@ class HoneycombTransformer(VertexNet):
         self.blocks = nn.ModuleList(TransformerBottleneck(width) for _ in range(cfg.residual_blocks))
         self.norm = nn.RMSNorm(width, eps=1e-5)
         self._init_heads(width, liberty_planes)
+        # Three incident edge slots. An absent neighbor is distinct from an
+        # empty illegal point, whose input planes may also be all zero.
+        missing = slots.view(-1, 4)[:, 1:] == self.vertex_count
+        self.register_buffer("missing_neighbors", missing.float(), persistent=False)
+        if cfg.boundary_features:
+            self.boundary_embedding = nn.Parameter(torch.zeros(3, width))
+        else:
+            self.register_parameter("boundary_embedding", None)
 
     def _encode(self, x, global_features):
         sites = F.pad(x, (0, 1)).transpose(1, 2).index_select(1, self.slots)
-        features = self.stem(sites.reshape(len(x), self.vertex_count, -1))
+        return self._encode_sites(sites, global_features, self.xy, self.missing_neighbors)
+
+    def _encode_sites(self, sites, global_features, xy, missing):
+        features = self.stem(sites.reshape(len(sites), len(xy), -1))
+        if self.boundary_embedding is not None:
+            features = features + (missing @ self.boundary_embedding).unsqueeze(0)
         if global_features is not None:
             features = features + self.global_encoder(global_features).unsqueeze(1)
         for block in self.blocks:
-            features = block(features, self.xy)
+            features = block(features, xy)
         return self.norm(features)
 
 

@@ -1,6 +1,6 @@
 # 边长 5 · 从零训练、R240 蒸馏和迁移自弈
 
-[实验路线](experiment-log.md) · [教师训练](side3-training.md) · [训练实现](tensor-training.md) · [从零逐轮数据](side5-cold-rounds.csv) · [蒸馏逐遍数据](distill-r240.csv)
+[续训到 R120](#续训到-r120) · [实验路线](experiment-log.md) · [教师训练](side3-training.md) · [训练实现](tensor-training.md) · [从零逐轮数据](side5-cold-rounds.csv) · [蒸馏逐遍数据](distill-r240.csv)
 
 **[G4 已完成 20 轮](#g4-实测与结论)**　取验证综合误差最低的 E8，开放 150 点，用较低学习率自弈。小盘模仿已经接近教师，下一项不确定性主要是大盘的价值估计、停着时机和循环。下文 R0 指仅蒸馏的学生，冷启动 R20 指此前从随机权重开始的边长 5 模型，迁移 R20 指本次完成 20 轮自弈的学生。三者需分开比较。
 
@@ -108,3 +108,15 @@ python -m python.tools.package_transfer_colab TriLibGo_distill_R240_result_wkoix
 python -m python.tools.export_tensor_replays TriLibGo_transfer_s5_small_1_20_run_m8vpcili.zip --rounds 1 10 20 --output artifacts/tensor/transfer_m8vpcili
 python -m python.tools.audit_tensor_replays artifacts/tensor/transfer_m8vpcili/match_search.jsonl
 ```
+
+## 续训到 R120
+
+使用已完成的迁移 R20 结果包生成独立文件 `artifacts/colab/TriLibGo_Side5_Transfer_R120.ipynb`。
+
+```powershell
+python -m python.tools.package_transfer_colab TriLibGo_transfer_s5_small_1_20_run_m8vpcili.zip --continue-to-120
+```
+
+- **起点**　首格保留「内嵌 R20」并选择 G4、A100 或 H100。打包器原样保留模型、AdamW 状态、配置及指标，从第 3,560 步恢复。采用 R20 的下一轮贴目 3.5，回放池重新累积。R21 按原 360 轮余弦曲线继续，开局比例、128 盘并行、每手 128 次模拟和每轮 178 步不变。默认新增 17,800 步。按上次 G4 每轮 34.45 秒估算，训练约 57 分钟，评测与存档另计。正式结果待实跑。
+- **防断线**　建议勾选 `save_to_drive`，默认关闭。每 10 轮写入 `latest.zip`，首次在 R30。恢复时选择「指定 ZIP 路径」或「上传 ZIP」，目标轮次仍为 120。滚动存档保留训练进度及本段日志，不含完整棋谱和回放池。每次运行使用新目录，结束时保存本段结果包。
+- **评测**　按末轮实际贴目、种子 73120 的 64 对新四手开局分别测裸策略及搜索，同步记录早停、三次重复和执色胜率。训练种子不因评测改变。若中途恢复，`--continue-from` 指向较新的学习存档，`--match-from` 仍指向内嵌 R20，避免换掉对照组。另保留随机和贪心评测。

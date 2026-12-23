@@ -460,6 +460,16 @@ def run(args):
     anchor_round = offset or min(120 if args.curriculum_rounds else 10, max(1, args.iterations // 2))
     if args.distill_from:
         anchor_round = 0
+    # A restart may advance the learner without changing the intended benchmark.
+    if args.match_from:
+        if not offset or not args.baseline or not args.evaluate:
+            raise ValueError("--match-from requires continuation with baseline evaluation")
+        with ZipFile(args.match_from) as archive:
+            reference = json.loads(archive.read("settings.json"))
+            anchor_round = reference["iterations"]
+            if not 0 < anchor_round < offset or ModelConfig(**reference["model"]) != cfg:
+                raise ValueError("Expected an earlier matching model for evaluation")
+            anchor_bytes = archive.read(f"model_{anchor_round}.pt")
     directory = args.output
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / "settings.json").open("x", encoding="utf-8") as file:
@@ -473,6 +483,8 @@ def run(args):
                        anchor_round=anchor_round if args.baseline else None), file, default=str, indent=2)
     if offset or args.distill_from:
         torch.save(model.state_dict(), directory / f"model_{offset}.pt")
+    if args.match_from:
+        (directory / f"model_{anchor_round}.pt").write_bytes(anchor_bytes)
     replay = deque(maxlen=args.window)
     if device.type == "cuda":
         free, total = torch.cuda.mem_get_info(device)
@@ -683,10 +695,11 @@ def run(args):
                 matches = {}
                 for label in ("raw", "search"):
                     report, actions = checkpoint_match(search, anchor, decide, anchor_decide, args.games,
-                                                       horizon, label == "search")
+                                                       horizon, label == "search", seed=args.match_seed)
                     if distillation:
                         report.update(audit_match(game, actions),
-                                      opponent="cold_r20" if suffix else "segment_start")
+                                      opponent="cold_r20" if suffix else (
+                                          "fixed_anchor" if args.match_from else "segment_start"))
                     report.update(anchor_round=opponent_round, candidate_round=candidate_round,
                                   simulations=args.simulations if label == "search" else 0)
                     matches[label] = report
@@ -713,6 +726,8 @@ def arguments(argv=None):
                         help="Absolute length of the three-stage opening and learning rate schedule")
     parser.add_argument("--checkpoint", type=Path, help="Refresh a resumable ZIP every 10 rounds")
     parser.add_argument("--distill-from", type=Path, help="Start side-five round 1 from a student result ZIP")
+    parser.add_argument("--match-from", type=Path, help="Keep an earlier baseline ZIP as opponent after a restart")
+    parser.add_argument("--match-seed", type=int, default=73019, help="Paired opening seed, independent of self-play")
     parser.add_argument("--control-r20", type=Path, help="Additional equal-budget comparison with cold-start R20 weights")
     parser.add_argument("--continue-from", type=Path,
                         help="Load a baseline ZIP and its komi. --iterations specifies additional rounds.")

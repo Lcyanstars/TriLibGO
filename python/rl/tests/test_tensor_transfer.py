@@ -60,3 +60,16 @@ class TransferTests(unittest.TestCase):
             self.assertEqual(restored["peak_lr"], 1.5e-4)
             self.assertEqual(restored["distillation"]["epoch"], 8)
             self.assertEqual(restored["start_round"], 2)
+            # Restart a later segment but keep the original reference and independent openings.
+            late = root / "late.zip"
+            with ZipFile(late, "w") as z:
+                for key in ("settings.json", "metrics.jsonl", "model_3.pt", "optimizer_3.pt"):
+                    z.write(out2 / key, key)
+            final = root / "final"
+            run(arguments(common + ["--output", str(final), "--iterations", "1", "--continue-from", str(late),
+                                    "--match-from", str(checkpoint), "--match-seed", "73120"]))
+            result = read(final / "matches.json")["search"]
+            self.assertEqual((result["candidate_round"], result["anchor_round"], result["seed"]), (4, 2, 73120))
+            self.assertEqual(result["opponent"], "fixed_anchor")
+            torch.testing.assert_close(torch.load(final / "model_2.pt", weights_only=True),
+                                       torch.load(out / "model_2.pt", weights_only=True))

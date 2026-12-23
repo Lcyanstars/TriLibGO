@@ -93,6 +93,10 @@ A100 和 H100 资源紧张，蒸馏和迁移自弈 Notebook 增加 G4 选项。�
 python -m python.tools.probe_komi TriLibGo_tensor_s3_run_2lnbip4v.zip TriLibGo_distill_R240_result_wkoix7pb.zip TriLibGo_tensor_s5_small_1_20_run_ub95xgm1.zip docs/komi-sweep.csv
 ```
 
+### 边长 5 迁移 R21–120 · 待实跑
+
+验证短训优势能否持续，并检查确定性评测中的循环。由 G4 结果包 m8vpcili 的 R20 恢复权重、AdamW 和下一轮贴目 3.5，沿用 360 轮计划，新增 100 轮共 12,800 盘。固定迁移 R20 作对手，换新开局，分别测裸策略和 128 模拟。中断恢复后仍用同一对手。已在 CPU 用真实存档缩小至 4 盘、5 手和 1 步更新，确认 AdamW 从 3,560 步续至 3,561 步，评测和打包通过。正式训练待运行。关注换色胜负、未定与重复局、贴目及固定开局估值。[续训和复现](side5-transfer.md#续训到-r120)
+
 ## 后续如何记录
 
 实验开始时写明要验证的判断、对照、数据来源、预算和实现入口。拿到结果后在同一条目补硬件、实跑参数、核心数字、失败项、局限和下一步。大结果包留在本地，仓库保留可复核的摘要和小型数据表。新入口同步更新 README。

@@ -61,7 +61,7 @@ python -m python.tools.audit_transfer TriLibGo_distill_R240_result_wkoix7pb.zip 
 python -m python.tools.package_transfer_colab TriLibGo_distill_R240_result_wkoix7pb.zip TriLibGo_tensor_s5_small_1_20_run_ub95xgm1.zip
 ```
 
-生成文件为 `artifacts/colab/TriLibGo_Side5_Transfer_R20.ipynb`。文件内含源码、FP32 学生与 FP16 旧对手，权重不进 Git。选 A100 或 H100 后全部运行。其他型号会在训练前停止。建议启用 `save_to_drive`，默认关闭，每 10 轮滚动保存。下载最终 ZIP 后再断开。续训时选择本实验的存档，调高 `stop_round`，恢复模型、优化器与贴目，回放池重新累积。
+生成文件为 `artifacts/colab/TriLibGo_Side5_Transfer_R20.ipynb`。文件内含源码、FP32 学生与 FP16 旧对手，权重不进 Git。选 A100、H100 或 G4 后全部运行。G4 按 CUDA 设备名 RTX PRO 6000 Blackwell 识别。其他型号会在训练前停止。建议启用 `save_to_drive`，默认关闭，每 10 轮滚动保存。下载最终 ZIP 后再断开。续训时选择本实验的存档，调高 `stop_round`，恢复模型、优化器与贴目，回放池重新累积。
 
 - **初始化**　[训练入口](../python/rl/tensor_train.py)用 `--distill-from` 读取学生配置，严格加载权重。开放全部 150 点，重建 AdamW、回放池和贴目，起始黑贴白 5.5 目。保留方向边界输入。原 R20 没有该参数，对照时其对应权重补零。保留 R0 文件供评测。
 - **训练**　沿用冷启动预算，128 盘 × 20 轮，128 模拟，16 候选，批量 256，每轮 178 步。按 360 轮计划，前 5 轮预热，峰值学习率从冷启动的 0.0006 调为 0.00015，降低初期覆盖教师策略的风险。首段每轮 32 盘正常、32 盘前八手加倍探索、64 盘前四手随机。强制着不参与损失，正常组用于调贴目。搜索用 FP16、Triton、CUDA Graph、全融合及两项复用。

@@ -33,7 +33,7 @@ def build_distill(root, archive):
     add("intro", """
 # 三气围棋 · R240 → Small · 长版蒸馏与换色评测
 
-选择 **A100 或 H100** 后全部运行。已内嵌 R240 教师权重、120 轮棋谱和源码。无需上传旧存档、安装依赖或运行第二个 Notebook。若分配到其他 GPU，第一格会停止，请换运行时再试。
+选择 **A100、H100 或 G4** 后全部运行。已内嵌 R240 教师权重、120 轮棋谱和源码。无需上传旧存档、安装依赖或运行第二个 Notebook。若分配到其他 GPU，第一格会停止，请换运行时再试。
 
 - 教师是冻结的边长 3 GNN。学生是从零初始化的边长 5 Small Transformer。只开放中央 54 个点，屏蔽外圈并压缩注意力。规则和贴目取自原始小盘棋谱。
 - 默认用三个方向的缺邻标记区分盘外和空点。扩盘时按边长 5 重算。取消 boundary_features 可在相同随机种子下单独跑纯掩码对照。
@@ -55,8 +55,8 @@ epochs = 8 #@param [1, 2, 4, 6, 8, 12, 16] {type:"raw"}
 batch_size = 512 #@param [256, 512, 1024] {type:"raw"}
 games = 256 #@param [64, 128, 256, 512] {type:"raw"}
 gpu = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"
-if not any(k in gpu for k in ("H100", "A100")):
-    raise RuntimeError(f"分配到 {gpu}，请重新连接 A100 或 H100。")
+if not any(k in gpu.upper() for k in ("A100", "H100", "RTX PRO 6000 BLACKWELL")):
+    raise RuntimeError(f"分配到 {gpu}，请重新连接 A100、H100 或 G4。")
 work = Path(tempfile.mkdtemp(prefix="distill_r240_", dir="/content"))
 if save_to_drive:
     from google.colab import drive

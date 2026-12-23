@@ -29,11 +29,14 @@ class DistillNotebookTests(unittest.TestCase):
             ns = {}
             with patch.dict(sys.modules, {"google.colab": MagicMock(), "torch": torch}), \
                     patch.object(tempfile, "mkdtemp", return_value=str(work)):
-                torch.cuda.get_device_name.return_value = "NVIDIA L4"
-                with self.assertRaisesRegex(RuntimeError, "A100"):
+                for gpu in ("NVIDIA L4", "Tesla T4", "NVIDIA RTX 6000 Ada Generation"):
+                    torch.cuda.get_device_name.return_value = gpu
+                    with self.assertRaisesRegex(RuntimeError, "G4"):
+                        exec(cells["settings"], ns)
+                for gpu in ("NVIDIA A100-SXM4-40GB", "NVIDIA H100 80GB HBM3",
+                            "NVIDIA RTX PRO 6000 Blackwell Server Edition"):
+                    torch.cuda.get_device_name.return_value = gpu
                     exec(cells["settings"], ns)
-                torch.cuda.get_device_name.return_value = "NVIDIA A100-SXM4-40GB"
-                exec(cells["settings"], ns)
                 for name, cell in cells.items():
                     if name.startswith("source-") or name in ("engine", "data"):
                         exec(cell, ns)

@@ -50,7 +50,7 @@ def build_transfer(root, student, control):
     intro = "".join(cells["intro"]["source"])
     edit("intro", intro[:intro.index("Small 使用")], """# 三气围棋 · 蒸馏后边长 5 自弈 · R1–20
 
-选择 A100 或 H100，点「全部运行」。已内嵌蒸馏学生和从零训练的 R20 对照。默认使用学生的最佳权重，开放全部 150 个点，按大盘重算邻居、气和合法着。新建优化器与回放池，前五轮预热，峰值学习率 0.00015。
+选择 A100、H100 或 G4，点「全部运行」。已内嵌蒸馏学生和从零训练的 R20 对照。默认使用学生的最佳权重，开放全部 150 个点，按大盘重算邻居、气和合法着。新建优化器与回放池，前五轮预热，峰值学习率 0.00015。
 
 每轮在固定 5.5 目下检查空盘黑方价值和 256 个随机八手局面的停着偏好。训练结束后，按末轮的贴目和相同的 64 组四手开局做三组换色对战。每组分别测直接选点与等预算搜索。
 1. 本段末轮对本段起点（默认 R0 蒸馏学生）。
@@ -66,8 +66,8 @@ def build_transfer(root, student, control):
     edit("settings", 'resume = "从零训练" #@param ["从零训练"', 'resume = "蒸馏权重" #@param ["蒸馏权重"')
     edit("settings", "从零训练至少两轮", "首段至少两轮")
     edit("settings", "work = Path(tempfile.mkdtemp", """gpu = torch.cuda.get_device_name(0)
-if not any(k in gpu for k in ("A100", "H100")):
-    raise RuntimeError(f"分配到 {gpu}，请换 A100 或 H100 后再运行。")
+if not any(k in gpu.upper() for k in ("A100", "H100", "RTX PRO 6000 BLACKWELL")):
+    raise RuntimeError(f"分配到 {gpu}，请换 A100、H100 或 G4 后再运行。")
 work = Path(tempfile.mkdtemp""")
     edit("settings", 'offset = cfg["iterations"]', '''if not cfg.get("distillation"):
             raise ValueError("请使用蒸馏后自弈结果包续训。")

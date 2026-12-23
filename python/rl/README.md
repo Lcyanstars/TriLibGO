@@ -1,6 +1,6 @@
 # TriLibGo RL Stack
 
-[实验路线](../../docs/experiment-log.md) · [边长 5 蒸馏及自弈入口](../../docs/side5-transfer.md) · [单卡张量训练](../../docs/tensor-training.md)
+[实验路线](../../docs/experiment-log.md) · [重新蒸馏与 120 轮自弈](../../docs/side5-transfer.md#重新蒸馏与-120-轮自弈) · [单卡张量训练](../../docs/tensor-training.md)
 
 See [side-3 experiments](../../docs/honeycomb-training.md) for the graph model,
 batched self-play, CUDA configuration and paired win-rate measurements.

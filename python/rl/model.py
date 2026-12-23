@@ -18,6 +18,7 @@ class ModelOutputs:
     ownership: torch.Tensor
     score: torch.Tensor
     liberty_logits: torch.Tensor | None = None
+    value_logit: torch.Tensor | None = None
 
     def as_tuple(self) -> tuple[torch.Tensor, ...]:
         if self.liberty_logits is None:
@@ -354,7 +355,7 @@ class VertexNet(nn.Module):
         passed, value, score = self.pooled(features.mean(dim=1)).unbind(dim=-1)
         return ModelOutputs(
             policy_logits=torch.cat((self.policy(features).squeeze(-1), passed[:, None]), dim=1),
-            value=value.tanh(),
+            value=value.tanh(), value_logit=value,
             ownership=self.ownership(features).squeeze(-1).tanh(),
             score=score,
             liberty_logits=None if self.liberties is None else self.liberties(features).transpose(1, 2),

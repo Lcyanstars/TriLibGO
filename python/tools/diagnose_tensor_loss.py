@@ -16,7 +16,7 @@ def decompose(row):
     ended = stats["terminal_samples"] / count
     entropy = stats["target_entropy"]
     kl = stats["policy_ce"] - entropy
-    value = known * stats["value_mse"] if known else 0.
+    value = known * stats.get("value_loss", stats["value_mse"]) if known else 0.
     ownership = .5 * ended * stats["ownership_mse"] if ended else 0.
     score = .25 * ended * stats["score_loss"] if ended else 0.
     residual = kl + value + ownership + score

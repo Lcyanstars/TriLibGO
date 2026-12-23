@@ -14,6 +14,7 @@ class Decision(NamedTuple):
     action: Tensor
     target: Tensor
     next_state: Tensor
+    log_prior: Tensor | None = None
 
 
 def completed_advantage(logp, estimate, values, visits):
@@ -206,4 +207,4 @@ class TensorSearch:
             improvement = self.q_scale * q
         target = (logp + improvement).softmax(1) * f.legal
         action = candidates[:, 0].masked_fill(state[:, -3] >= 2, game.n)
-        return Decision(action, target, game.step(state, action, f.liberties))
+        return Decision(action, target, game.step(state, action, f.liberties), logp)

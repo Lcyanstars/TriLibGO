@@ -204,8 +204,8 @@ def run(args):
     device = torch.device(args.device)
     cuda = device.type == "cuda"
     gpu = torch.cuda.get_device_name(device) if cuda else None
-    if cuda and not any(name in gpu for name in ("A100", "H100")):
-        raise RuntimeError(f"Only A100/H100 enabled for this experiment, got {gpu}")
+    if cuda and not any(name in gpu.upper() for name in ("A100", "H100", "RTX PRO 6000 BLACKWELL")):
+        raise RuntimeError(f"Only A100/H100/G4 enabled for this experiment, got {gpu}")
     torch.manual_seed(args.seed)
     output = args.output
     output.mkdir(exist_ok=True, parents=True)

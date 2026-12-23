@@ -35,6 +35,7 @@ class Chunk(NamedTuple):
     actions: Tensor
     komi: Tensor
     trainable: Tensor
+    weights: Tensor | None = None
 
 
 def decision_fn(search, batch, capture):
@@ -101,12 +102,13 @@ def opening_groups(batch, mixed, plan=OpeningPlan()):
 
 
 @torch.no_grad()
-def collect(game, decide, batch, horizon, mixed_openings=False, plan=OpeningPlan()):
+def collect(game, decide, batch, horizon, mixed_openings=False, plan=OpeningPlan(), surprise_fraction=0.):
     groups = opening_groups(batch, mixed_openings, plan)
     state = game.new(batch)
     states = state.new_empty((horizon, *state.shape))
     targets = torch.empty(horizon, batch, game.n + 1, device=state.device)
     actions = state.new_empty(horizon, batch)
+    surprise = targets.new_empty(horizon, batch) if surprise_fraction else None
     for t in range(horizon):
         states[t].copy_(state)
         noise = -torch.empty_like(targets[t]).exponential_().log()
@@ -115,6 +117,8 @@ def collect(game, decide, batch, horizon, mixed_openings=False, plan=OpeningPlan
         d = decide(state, noise)
         actions[t].copy_(d.action)
         targets[t].copy_(d.target)
+        if surprise is not None:
+            surprise[t] = (d.target * (d.target.clamp_min(1e-20).log() - d.log_prior)).sum(1)
         state = d.next_state
         if mixed_openings and t < plan.random_plies:
             # The graph always runs a full batch. Its output buffers are reused,
@@ -132,7 +136,8 @@ def collect(game, decide, batch, horizon, mixed_openings=False, plan=OpeningPlan
     if mixed_openings:
         trainable[:plan.random_plies, groups["random"]] = False
     return Chunk(states, targets, own, state[:, -3] >= 2, game.certified(state), actions,
-                 game.device_komi.clone(), trainable)
+                 game.device_komi.clone(), trainable,
+                 replay_weights(surprise, trainable, surprise_fraction) if surprise is not None else None)
 
 
 def transform_samples(f, pi, owner, permutation):
@@ -144,7 +149,7 @@ def transform_samples(f, pi, owner, permutation):
     return f, pi.gather(1, permutation), owner.gather(1, points)
 
 
-def loss(model, game, chunk, indices, stats=None):
+def loss(model, game, chunk, indices, stats=None, value_objective="mse"):
     s = chunk.state.flatten(0, 1)[indices]
     rows = indices % chunk.state.size(1)
     f = game.features(s, chunk.komi)
@@ -160,30 +165,34 @@ def loss(model, game, chunk, indices, stats=None):
     known = (chunk.terminal[rows] | chunk.certified[rows]).float()
     margin = (owner.sum(1) - chunk.komi) * s[:, -4]
     value = (output.value - margin.sign()).square()
+    value_loss = value
+    if value_objective == "bce":
+        value_loss = F.binary_cross_entropy_with_logits(2 * output.value_logit, (margin.sign() + 1) / 2,
+                                                         reduction="none")
     ownership = (output.ownership - owner * s[:, -4, None]).square().mean(1)
     score = F.smooth_l1_loss(output.score / 12, margin / 12, reduction="none")
     liberty = 0. if output.liberty_logits is None else F.cross_entropy(
         output.liberty_logits, f.classes, reduction="none").mean(1)
     if stats is not None:
-        stats.record(policy, pi, known, value, terminal, ownership, score, output.score.detach() - margin)
+        stats.record(policy, pi, known, value, terminal, ownership, score, output.score.detach() - margin, value_loss)
     # Divide by the full batch. A batch with few reliable results should
     # contribute less terminal supervision, not amplify the surviving labels.
-    return (policy + known * value + terminal * (0.5 * ownership + 0.25 * score) + 0.3 * liberty).mean()
+    return (policy + known * value_loss + terminal * (0.5 * ownership + 0.25 * score) + 0.3 * liberty).mean()
 
 
-def learn(game, model, optimizer, replay, steps, batch_size, stats=None):
+def learn(game, model, optimizer, replay, steps, batch_size, stats=None, value_objective="mse"):
     # Exclude forced openings from all heads, including value and ownership.
     samples = []
     for i, chunk in enumerate(reversed(replay)):
         count = len(range(i, steps, len(replay)))
         if count:
-            weights = chunk.trainable.flatten().float()
+            weights = chunk.trainable.flatten().float() if chunk.weights is None else chunk.weights.flatten()
             indices = torch.multinomial(weights, count * batch_size, replacement=True)
             samples.append((chunk, indices.view(count, batch_size)))
     losses = []
     for step in range(steps):
         chunk, ids = samples[step % len(samples)]
-        objective = loss(model, game, chunk, ids[step // len(samples)], stats)
+        objective = loss(model, game, chunk, ids[step // len(samples)], stats, value_objective)
         optimizer.zero_grad(set_to_none=True)
         objective.backward()
         norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)
@@ -302,6 +311,43 @@ def adjust_komi(komi, records, vertices):
     return komi + step if abs(komi + step) < vertices else komi
 
 
+def stable_komi(komi, record, vertices, history=None):
+    """Consume one normal-opening round. Keep only evidence at the current komi."""
+    history = history or {}
+    if history.get("komi") != komi:
+        history = {}
+    window = history.get("pending", []) + [record]
+    previous = history.get("previous", 0)
+    reverse = history.get("last_step", 0)
+    state = dict(komi=komi, pending=window, previous=previous, last_step=reverse)
+    if len(window) < 10:
+        return komi, state
+    count = sum(r["known"] for r in window)
+    enough = count >= max(256, .8 * sum(r["games"] for r in window))
+    rate = sum(r["black_wins"] + .5 * r["draws"] for r in window) / max(count, 1)
+    direction = (1 if rate > .55 else -1 if rate < .45 else 0) if enough else 0
+    threshold = .10 if direction and direction == -reverse else .075
+    # Compare on the original scale to avoid rounding surprises at the boundary.
+    clear = rate > .5 + threshold or rate < .5 - threshold
+    step = direction if clear or previous == direction else 0
+    if abs(komi + step) >= vertices:
+        step = 0
+    return komi + step, dict(komi=komi + step, pending=[], previous=0 if step else direction,
+                             last_step=step, reviewed=dict(known=count, black_rate=rate if count else None,
+                                                          sufficient=enough, threshold=threshold, step=step))
+
+
+def replay_weights(surprise, valid, fraction):
+    """Preserve each game's original mass, cap KL spikes and fall back to uniform."""
+    mask = valid.float()
+    count = mask.sum(0)
+    raw = surprise.clamp_min(0.).masked_fill(~valid, 0.)
+    capped = raw.minimum(4 * raw.sum(0) / count.clamp_min(1))
+    total = capped.sum(0)
+    scaled = capped * (count / total.clamp_min(1e-6))
+    return mask.lerp(torch.where(total > 1e-6, scaled, mask), fraction)
+
+
 def baseline_lr(iteration, iterations, peak=6e-4):
     warmup = min(5, max(1, iterations // 10))
     if iteration <= warmup:
@@ -390,6 +436,9 @@ def save_progress(path, directory, model, optimizer, metrics):
     with ZipFile(temp, "w") as archive:
         archive.writestr("settings.json", json.dumps(settings))
         archive.write(directory / "metrics.jsonl", "metrics.jsonl")
+        match_round = settings.get("match_round")
+        if match_round and match_round < iteration:
+            archive.write(directory / f"model_{match_round}.pt", f"model_{match_round}.pt")
         for key, obj in (("model", model), ("optimizer", optimizer)):
             buffer = BytesIO()
             torch.save(obj.state_dict(), buffer)
@@ -419,6 +468,9 @@ def run(args):
         raise ValueError("Baseline requires training, >=2 rounds, games divisible by four and >=5 plies")
     if not args.baseline and (args.auto_komi or args.continue_from or args.mixed_openings):
         raise ValueError("Auto komi, continuation and mixed openings require --baseline")
+    if not 0 <= args.surprise_fraction <= 1 or (args.value_objective == "bce" and
+            (not args.baseline or args.architecture != "transformer")):
+        raise ValueError("BCE requires a Transformer baseline and surprise fraction must be in [0,1]")
     boundary, distillation = transfer_settings(args)
     if args.control_r20 and not distillation:
         raise ValueError("--control-r20 requires a distilled student run")
@@ -460,6 +512,13 @@ def run(args):
     anchor_round = offset or min(120 if args.curriculum_rounds else 10, max(1, args.iterations // 2))
     if args.distill_from:
         anchor_round = 0
+    if args.match_round is not None:
+        if args.match_from or not args.baseline or not 0 < args.match_round < end_round:
+            raise ValueError("Specify a positive --match-round before the end without --match-from")
+        anchor_round = args.match_round
+        if anchor_round < offset:
+            with ZipFile(args.continue_from) as archive:
+                anchor_bytes = archive.read(f"model_{anchor_round}.pt")
     # A restart may advance the learner without changing the intended benchmark.
     if args.match_from:
         if not offset or not args.baseline or not args.evaluate:
@@ -483,7 +542,7 @@ def run(args):
                        anchor_round=anchor_round if args.baseline else None), file, default=str, indent=2)
     if offset or args.distill_from:
         torch.save(model.state_dict(), directory / f"model_{offset}.pt")
-    if args.match_from:
+    if args.match_from or (args.match_round and anchor_round < offset):
         (directory / f"model_{anchor_round}.pt").write_bytes(anchor_bytes)
     replay = deque(maxlen=args.window)
     if device.type == "cuda":
@@ -516,6 +575,10 @@ def run(args):
         print(f"opening_before={initial}", flush=True)
         (directory / "opening_before.json").write_text(json.dumps(initial), encoding="utf-8")
     komi_window = []
+    komi_history = None
+    if args.stable_komi and args.continue_from:
+        with ZipFile(args.continue_from) as archive:
+            komi_history = json.loads(archive.read("metrics.jsonl").splitlines()[-1]).get("komi_history")
     for step in range(1, args.iterations + 1):
         iteration = offset + step
         model.eval()
@@ -527,7 +590,7 @@ def run(args):
         round_start = start = time.perf_counter()
         plan = opening_plan(iteration, args.curriculum_rounds)
         groups = opening_groups(args.games, args.mixed_openings, plan)
-        chunk = collect(game, decide, args.games, horizon, args.mixed_openings, plan)
+        chunk = collect(game, decide, args.games, horizon, args.mixed_openings, plan, args.surprise_fraction)
         sync(device)
         seconds = time.perf_counter() - start
         if args.baseline:
@@ -553,7 +616,7 @@ def run(args):
                 optimizer.param_groups[0]["lr"] = lr
             start = time.perf_counter()
             stats = LearnerStats() if args.baseline else None
-            loss_value = learn(game, model, optimizer, replay, args.steps, args.batch_size, stats)
+            loss_value = learn(game, model, optimizer, replay, args.steps, args.batch_size, stats, args.value_objective)
             if args.fp16_search:
                 # Update in place: CUDA graph replays reference the same weight addresses.
                 inference.load_state_dict(model.state_dict())
@@ -570,7 +633,9 @@ def run(args):
         if args.mixed_openings:
             opening_colors = {k: color_results(margin[s], known[s]) for k, s in groups.items()}
         next_komi = game.komi
-        if args.auto_komi and iteration > 10:
+        if args.auto_komi and iteration > 10 and args.stable_komi:
+            next_komi, komi_history = stable_komi(game.komi, opening_colors["normal"], game.n, komi_history)
+        elif args.auto_komi and iteration > 10:
             komi_window.append(opening_colors["normal"])
             # Small batches can need more than five rounds for 128 normal games.
             enough = not args.curriculum_rounds or sum(row["games"] for row in komi_window) >= 128
@@ -588,6 +653,8 @@ def run(args):
                        certified_caps=int((~chunk.terminal & chunk.certified).sum()),
                        unresolved_caps=int((~chunk.terminal & ~chunk.certified).sum()),
                        peak_allocated_mb=0)
+        if args.stable_komi:
+            metrics["komi_history"] = komi_history
         if distillation:
             model.eval()
             metrics["opening_after"] = opening_probe(game, model)
@@ -605,6 +672,11 @@ def run(args):
             learning = stats.summary(args.steps * args.batch_size)
             if not math.isfinite(learning["grad_norm_max"]):
                 raise FloatingPointError(f"Nonfinite gradient norm in round {iteration}")
+            metrics["loss_minus_entropy"] = objective - learning["target_entropy"]
+            if chunk.weights is not None:
+                progress = chunk.trainable.cumsum(0) / chunk.trainable.sum(0).clamp_min(1)
+                mid = (progress > 1/3) & (progress <= 2/3)
+                metrics["middle_sampling_fraction"] = float((chunk.weights * mid).sum()) / training_moves
             metrics.update(lr=optimizer.param_groups[0]["lr"], training_moves=training_moves,
                            policy_kl=learning["policy_kl"], value_mse=learning["value_mse"],
                            learner=learning, fresh=fresh, games_summary=game_summary(chunk, groups),
@@ -617,7 +689,7 @@ def run(args):
                            target_entropy=float(entropy) / training_moves)
         if device.type == "cuda":
             # Size a full replay window plus the incoming chunk, even in a short probe.
-            chunk_bytes = sum(t.numel() * t.element_size() for t in chunk)
+            chunk_bytes = sum(t.numel() * t.element_size() for t in chunk if t is not None)
             full_window = chunk_bytes * (args.window + 1) * (2 * game.n) / horizon
             metrics.update(peak_allocated_mb=torch.cuda.max_memory_allocated(device)/2**20,
                            peak_reserved_mb=torch.cuda.max_memory_reserved(device)/2**20,
@@ -699,7 +771,7 @@ def run(args):
                     if distillation:
                         report.update(audit_match(game, actions),
                                       opponent="cold_r20" if suffix else (
-                                          "fixed_anchor" if args.match_from else "segment_start"))
+                                          "fixed_anchor" if args.match_from or args.match_round else "segment_start"))
                     report.update(anchor_round=opponent_round, candidate_round=candidate_round,
                                   simulations=args.simulations if label == "search" else 0)
                     matches[label] = report
@@ -727,12 +799,16 @@ def arguments(argv=None):
     parser.add_argument("--checkpoint", type=Path, help="Refresh a resumable ZIP every 10 rounds")
     parser.add_argument("--distill-from", type=Path, help="Start side-five round 1 from a student result ZIP")
     parser.add_argument("--match-from", type=Path, help="Keep an earlier baseline ZIP as opponent after a restart")
+    parser.add_argument("--match-round", type=int, help="Retain an in-run opponent across rolling checkpoints")
     parser.add_argument("--match-seed", type=int, default=73019, help="Paired opening seed, independent of self-play")
     parser.add_argument("--control-r20", type=Path, help="Additional equal-budget comparison with cold-start R20 weights")
     parser.add_argument("--continue-from", type=Path,
                         help="Load a baseline ZIP and its komi. --iterations specifies additional rounds.")
     parser.add_argument("--side", type=int, default=3)
     parser.add_argument("--komi", type=float, default=2.5)
+    parser.add_argument("--value-objective", choices=("bce", "mse"), default="mse")
+    parser.add_argument("--surprise-fraction", type=float, default=0.)
+    parser.add_argument("--stable-komi", action="store_true", help="Use slow history-aware auto komi")
     parser.add_argument("--auto-komi", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--mixed-openings", action=argparse.BooleanOptionalAction, default=False,
                         help="Mix normal, double-noise and uniform openings")

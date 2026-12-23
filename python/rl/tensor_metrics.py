@@ -14,20 +14,21 @@ class LearnerStats:
         self.norms = []
 
     @torch.no_grad()
-    def record(self, policy, pi, known, value, terminal, ownership, score, score_error):
+    def record(self, policy, pi, known, value, terminal, ownership, score, score_error, value_loss=None):
         entropy = -(pi * pi.clamp_min(1e-20).log()).sum()
         self.batches.append(torch.stack((
             policy.sum(), entropy, known.sum(), (known * value).sum(),
             terminal.sum(), (terminal * ownership).sum(), (terminal * score).sum(),
-            (terminal * score_error.abs()).sum(),
+            (terminal * score_error.abs()).sum(), (known * (value if value_loss is None else value_loss)).sum(),
         )))
 
     def summary(self, samples):
-        ce, entropy, known, squared, ended, owner, score, error = torch.stack(self.batches).sum(0).tolist()
+        ce, entropy, known, squared, ended, owner, score, error, objective = torch.stack(self.batches).sum(0).tolist()
         norms = torch.stack(self.norms)
         mean, peak, clipped = torch.stack((norms.mean(), norms.max(), (norms > 1.).float().mean())).tolist()
         return dict(samples=samples, known_samples=int(known), terminal_samples=int(ended),
                     policy_ce=ce / samples, target_entropy=entropy / samples,
+                    value_loss=objective / known if known else None,
                     policy_kl=(ce - entropy) / samples, value_mse=squared / known if known else None,
                     ownership_mse=owner / ended if ended else None,
                     score_loss=score / ended if ended else None, score_mae=error / ended if ended else None,
@@ -63,15 +64,16 @@ def fresh_predictions(search, chunk):
             (logp.exp().amax(1) * valid).sum(), labeled.sum(),
             ((value - outcome).square() * labeled).sum(), decisive.sum(),
             ((value.sign() == outcome) & decisive).sum(), (value.abs() * valid).sum(),
+            ((value * outcome < -.9) & decisive).sum(),
         )).tolist()
-        n, divergence, agree, confidence, labels, mse, wins, correct, magnitude = metrics
+        n, divergence, agree, confidence, labels, mse, wins, correct, magnitude, confident_errors = metrics
         result[phase] = dict(samples=int(n), known=int(labels), decisive=int(wins),
                              policy_kl=divergence / n if n else None,
                              top1_agreement=agree / n if n else None,
                              prior_top1_probability=confidence / n if n else None,
                              mean_abs_value=magnitude / n if n else None,
                              value_mse=mse / labels if labels else None,
-                             value_accuracy=correct / wins if wins else None)
+                             value_accuracy=correct / wins if wins else None, confident_errors=int(confident_errors))
     return result
 
 

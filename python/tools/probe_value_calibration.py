@@ -13,7 +13,7 @@ from python.tools.audit_transfer import load_net, load_tensor
 
 
 @torch.no_grad()
-def collect(z, game, net, row):
+def replay_round(z, game, row):
     game.set_komi(row["komi"])
     actions = load_tensor(z, f"actions_{row['iteration']}.pt")
     state = game.new(len(actions))
@@ -22,7 +22,8 @@ def collect(z, game, net, row):
         history.append(state)
         f = game.features(state)
         state = game.step(state, move, f.liberties)
-    known = (state[:, -3] >= 2) | game.certified(state)
+    terminal = state[:, -3] >= 2
+    known = terminal | game.certified(state)
     margin = game.ownership(state).sum(1) - game.komi
     if int(known.sum()) != row["colors"]["known"] or int(((margin > 0) & known).sum()) != row["colors"]["black_wins"]:
         raise ValueError("Recorded winners differ from replay")
@@ -30,9 +31,13 @@ def collect(z, game, net, row):
     count = row["opening_games"]["random"]
     if count:
         start[-count:] = row["random_plies"]
-    last = state[:, -2] - 1
-    boards = torch.stack(history)
-    rows = torch.arange(len(actions))
+    return torch.stack(history), start, state[:, -2] - 1, known, terminal, margin
+
+
+@torch.no_grad()
+def collect(z, game, net, row):
+    boards, start, last, known, _, margin = replay_round(z, game, row)
+    rows = torch.arange(len(start))
     phases = []
     for t in (start, (start+last)//2, last):
         pos = boards[t, rows]

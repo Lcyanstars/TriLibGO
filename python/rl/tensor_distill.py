@@ -145,6 +145,7 @@ def train_epoch(student, examples, optimizer, batch_size, epoch, epochs, peak_lr
     steps = math.ceil(len(examples.value) / batch_size)
     ids = torch.randperm(len(examples.value), device=examples.value.device)
     losses = []
+    start = time.perf_counter()
     for i, indices in enumerate(ids.split(batch_size)):
         step = epoch * steps + i + 1
         fraction = step / (steps * epochs)
@@ -158,6 +159,11 @@ def train_epoch(student, examples, optimizer, batch_size, epoch, epochs, peak_lr
         torch.nn.utils.clip_grad_norm_(student.parameters(), 1.)
         optimizer.step()
         losses.append(loss.detach())
+        if (i + 1) % 512 == 0:
+            sync(batch.planes.device)
+            elapsed = time.perf_counter() - start
+            eta = elapsed * (steps * epochs - step) / (i + 1) / 60
+            print(f"第 {epoch+1}/{epochs} 遍  {i+1}/{steps} 步  剩余更新约 {eta:.1f} 分钟", flush=True)
     return float(torch.stack(losses).mean())
 
 
@@ -239,7 +245,7 @@ def run(args):
         teacher.load_state_dict(load_tensor(z, "model_240.pt"))
         teacher.to(device).eval().requires_grad_(False)
         meta = {r["iteration"]: r for r in map(json.loads, z.read("metrics.jsonl").splitlines())}
-        train_rounds = list(range(121, 237, 4))
+        train_rounds = list(range(121, 237))
         valid_rounds = list(range(237, 241))
         game = TensorGame(3, device, float(meta[240]["next_komi"]), liberty_planes=True)
         settings = dict(vars(args), archive=args.archive.name, output=output.name, model=vars(cfg),
@@ -284,6 +290,9 @@ def run(args):
         if epoch:
             print(f"更新 {elapsed:.1f}s  {metrics['samples_per_second']:,.0f} 样本/秒  "
                   f"剩余更新约 {elapsed*(args.epochs-epoch):.0f}s（不含评测）", flush=True)
+        if selected is not None and epoch - selected >= 2:
+            print("连续两遍验证损失未改善，使用最优权重评测。", flush=True)
+            break
     del opt, train, valid
     weights = torch.load(output / "student.pt", map_location="cpu", weights_only=True)
     student.load_state_dict(weights)
@@ -299,7 +308,8 @@ def run(args):
     print(f"第 {selected} 遍验证损失最低，已验证边长 5 权重加载。开始边长 3 换色评测。", flush=True)
     evaluate(game, student, teacher, args.games, args.simulations, output)
     seconds = time.perf_counter() - start
-    save_json(output / "timing.json", dict(preparation_seconds=prep, total_seconds=seconds))
+    save_json(output / "timing.json", dict(preparation_seconds=prep, total_seconds=seconds,
+                                          completed_epochs=epoch, best_epoch=selected))
     print(f"总用时 {seconds/60:.2f} 分钟", flush=True)
 
 
@@ -309,9 +319,9 @@ def arguments(argv=None):
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
     parser.add_argument("--seed", type=int, default=240)
-    parser.add_argument("--samples", type=int, default=524288)
-    parser.add_argument("--validation", type=int, default=16384)
-    parser.add_argument("--epochs", type=int, default=4)
+    parser.add_argument("--samples", type=int, default=2097152)
+    parser.add_argument("--validation", type=int, default=65536)
+    parser.add_argument("--epochs", type=int, default=8)
     parser.add_argument("--batch-size", type=int, default=512)
     parser.add_argument("--games", type=int, default=256)
     parser.add_argument("--simulations", type=int, default=64)

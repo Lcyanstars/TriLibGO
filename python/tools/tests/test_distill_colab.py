@@ -38,13 +38,13 @@ class DistillNotebookTests(unittest.TestCase):
                     if name.startswith("source-") or name in ("engine", "data"):
                         exec(cell, ns)
             self.assertTrue(ns["boundary_features"])
-            self.assertEqual(ns["samples"] * ns["epochs"] // ns["batch_size"], 4096)
+            self.assertEqual(ns["samples"] * ns["epochs"] // ns["batch_size"], 32768)
             with ZipFile(ns["archive"]) as z:
                 self.assertEqual(z.read("model_240.pt"), b"teacher")
                 self.assertNotIn("optimizer_240.pt", z.namelist())
                 self.assertNotIn("output", json.loads(z.read("settings.json")))
-                self.assertEqual(len(z.namelist()), 36)
-                for i in [*range(121, 237, 4), *range(237, 241)]:
+                self.assertEqual(len(z.namelist()), 123)
+                for i in range(121, 241):
                     self.assertEqual(z.read(f"actions_{i}.pt").decode(), str(i))
             for name in ("tensor_distill", "tensor_train", "model", "tensor_game", "tensor_search"):
                 relative = Path(f"python/rl/{name}.py")

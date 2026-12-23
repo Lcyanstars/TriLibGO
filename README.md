@@ -9,11 +9,15 @@ pipeline** with CPU and single-GPU training, batched self-play and paired evalua
 
 ## Project Status
 
-The core game engine and Qt desktop app are functional and stable. The Python RL
-training pipeline is an **active research experiment** and has not yet achieved
-strong play. It is published for transparency and collaboration; expect rough
-edges. See [docs/design.md](docs/design.md) for architectural rationale and known
-issues.
+The C++ engine and Qt app support play and replay. The side-3 graph model
+R240 is our reference player. We have distilled it into a Transformer and
+are testing transfer to the full side-5 board. Side-5 playing strength is
+still under evaluation.
+
+- [实验路线与证据索引](docs/experiment-log.md) covers the design decisions, benchmarks and results.
+- [边长 3 训练报告](docs/side3-training.md) covers R1–240 and links to the GUI.
+- [边长 5 蒸馏与自弈](docs/side5-transfer.md) includes the cold start, student evaluation and Colab instructions.
+- [Engine design](docs/design.md) covers the original architecture.
 
 ## Project Layout
 
@@ -70,7 +74,6 @@ inference. The library path is auto-detected per platform (`.lib` on Windows,
 
 See [docs/board-rules.md](docs/board-rules.md) for a detailed rules reference.
 
-##
 ## AI Hooks
 
 - `trilibgo::ai::IAgent`: pluggable move selection API

@@ -1,6 +1,28 @@
 """Paired, equal-budget checkpoint evaluation for tensor self-play."""
 
+from collections import Counter
+
 import torch
+
+
+@torch.no_grad()
+def audit_match(game, actions):
+    """Report repetitions separately, without changing scoring or counting them as wins."""
+    state = game.new(len(actions))
+    history = []
+    for move in actions.to(game.device).T:
+        history.append(state[:, :game.n].sign().to(torch.int8))
+        state = game.step(state, move, game.features(state).liberties)
+    colors = torch.stack(history, 1).cpu().numpy()
+    lengths = state[:, -2].tolist()
+    repeated = []
+    for i, length in enumerate(lengths):
+        counts = Counter((t % 2, colors[i, t].tobytes()) for t in range(length))
+        repeated.append(max(counts.values()) >= 3)
+    unresolved = ((state[:, -3] < 2) & ~game.certified(state)).tolist()
+    early = int(((state[:, -2] <= 12) & (state[:, -3] >= 2)).sum())
+    return dict(mean_plies=sum(lengths) / len(lengths), ended_by_12=early,
+                threefold_games=sum(repeated), threefold_unresolved=sum(a and b for a, b in zip(repeated, unresolved)))
 
 
 def color_results(margin, known):

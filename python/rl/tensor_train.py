@@ -20,7 +20,7 @@ import torch.nn.functional as F
 from .config import ModelConfig, action_size_for_side
 from .model import build_model
 from .tensor_game import TensorGame
-from .tensor_match import by_seat, checkpoint_match, color_results, seat_action
+from .tensor_match import audit_match, by_seat, checkpoint_match, color_results, seat_action
 from .tensor_reuse import InferenceBatches, ReuseSearch
 from .tensor_search import TensorSearch
 from .tensor_metrics import LearnerStats, fresh_predictions, game_summary
@@ -332,6 +332,54 @@ def load_baseline(archive, model, optimizer):
         return iteration, float(last["next_komi"]), restored
 
 
+@torch.no_grad()
+def opening_probe(game, model):
+    """Compare the same random eight-ply positions at a fixed komi across rounds."""
+    rng = torch.Generator(device=game.device).manual_seed(514)
+    state = game.new(256)
+    komi = torch.tensor(5.5, device=game.device)
+    for t in range(8):
+        f = game.features(state, komi)
+        if t == 0:
+            _, empty = model.policy_value(f.planes[:1], f.globals[:1])
+        move = torch.rand(f.legal.shape, device=game.device, generator=rng).masked_fill(~f.legal, -1).argmax(1)
+        state = game.step(state, move, f.liberties)
+    f = game.features(state, komi)
+    logits, value = model.policy_value(f.planes, f.globals)
+    pi = logits.float().masked_fill(~f.legal, -torch.inf).softmax(1)
+    return dict(komi=5.5, games=len(state), empty_value=float(empty[0]),
+                mean_value=float(value.mean()), top1_pass=int((pi.argmax(1) == game.n).sum()),
+                mean_pass_probability=float(pi[:, -1].mean()))
+
+
+def transfer_settings(args):
+    """Read architecture before constructing either the learner or the inference copy."""
+    if args.distill_from and args.continue_from:
+        raise ValueError("Choose either student initialization or baseline continuation")
+    if not (args.distill_from or args.continue_from):
+        return False, None
+    with ZipFile(args.distill_from or args.continue_from) as z:
+        settings = json.loads(z.read("settings.json"))
+        boundary = settings.get("model", {}).get("boundary_features", False)
+        if args.continue_from:
+            return boundary, settings.get("distillation")
+        if not (args.baseline and args.side == 5 and args.architecture == "transformer"
+                and settings.get("liberty_planes") and settings.get("teacher_round")
+                and settings["model"]["board_side"] == 5 and "student.pt" in z.namelist()):
+            raise ValueError("Expected a side-five Transformer student ZIP and --baseline --side 5")
+        best = json.loads(z.read("best.json"))
+        return boundary, dict(teacher_round=settings["teacher_round"], epoch=best["epoch"],
+                              policy_kl=best["policy_kl"], top1_agreement=best["top1_agreement"])
+
+
+def initialize_student(path, cfg, model):
+    with ZipFile(path) as z:
+        saved = ModelConfig(**json.loads(z.read("settings.json"))["model"])
+        if saved != cfg:
+            raise ValueError("Student configuration must match the requested side-five model")
+        model.load_state_dict(torch.load(BytesIO(z.read("student.pt")), map_location="cpu", weights_only=True))
+
+
 def save_progress(path, directory, model, optimizer, metrics):
     """Publish a compact, completed prefix without serializing the GPU replay pool."""
     iteration = metrics["iteration"]
@@ -371,11 +419,18 @@ def run(args):
         raise ValueError("Baseline requires training, >=2 rounds, games divisible by four and >=5 plies")
     if not args.baseline and (args.auto_komi or args.continue_from or args.mixed_openings):
         raise ValueError("Auto komi, continuation and mixed openings require --baseline")
+    boundary, distillation = transfer_settings(args)
+    if args.control_r20 and not distillation:
+        raise ValueError("--control-r20 requires a distilled student run")
     cfg = ModelConfig(architecture=args.architecture, board_side=args.side, channels=args.channels,
+                      boundary_features=boundary,
                       residual_blocks=args.blocks,
                       global_feature_count=9 if args.baseline else 8,
                       action_size=action_size_for_side(args.side))
     model = build_model(cfg, liberty_planes=args.baseline).to(device).eval()
+    if args.distill_from:
+        initialize_student(args.distill_from, cfg, model)
+        print(f"student={distillation} vertices={game.n} boundary_features={boundary} komi={game.komi}", flush=True)
     parameters = sum(p.numel() for p in model.parameters())
     print(f"architecture={args.architecture} parameters={parameters:,}", flush=True)
     optimizer = None if args.throughput else torch.optim.AdamW(model.parameters(), lr=3e-4, weight_decay=1e-4)
@@ -388,7 +443,7 @@ def run(args):
         print(f"start_round={offset} komi={komi} optimizer_restored={restored} replay_size=0", flush=True)
     end_round = offset + args.iterations
     start_komi = game.komi
-    peak_lr = 1.5e-4 if offset and not args.curriculum_rounds else 6e-4
+    peak_lr = 1.5e-4 if distillation or (offset and not args.curriculum_rounds) else 6e-4
     groups = opening_groups(args.games, args.mixed_openings, opening_plan(offset + 1, args.curriculum_rounds))
     if args.fp16_search is None:
         args.fp16_search = device.type == "cuda" and args.search_backend != "reference"
@@ -403,18 +458,20 @@ def run(args):
     search = TensorSearch(game, inference, args.simulations, backend=args.search_backend, rescale_q=args.baseline,
                           root_candidates=args.root_candidates)
     anchor_round = offset or min(120 if args.curriculum_rounds else 10, max(1, args.iterations // 2))
+    if args.distill_from:
+        anchor_round = 0
     directory = args.output
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / "settings.json").open("x", encoding="utf-8") as file:
         json.dump(dict(vars(args), model=vars(cfg), liberty_planes=game.liberty_planes,
-                       metrics_version=2, torch_version=torch.__version__, cuda_version=torch.version.cuda,
+                       distillation=distillation, metrics_version=2, torch_version=torch.__version__, cuda_version=torch.version.cuda,
                        gpu=torch.cuda.get_device_name(device) if device.type == "cuda" else None,
                        parameters=parameters, symmetry_count=len(model.symmetries) if hasattr(model, "symmetries") else 1,
                        opening_games={k: s.stop - s.start for k, s in groups.items()},
                        iterations=end_round, start_round=offset, komi=start_komi,
                        optimizer_restored=restored, peak_lr=peak_lr if args.baseline else None,
                        anchor_round=anchor_round if args.baseline else None), file, default=str, indent=2)
-    if offset:
+    if offset or args.distill_from:
         torch.save(model.state_dict(), directory / f"model_{offset}.pt")
     replay = deque(maxlen=args.window)
     if device.type == "cuda":
@@ -442,6 +499,10 @@ def run(args):
         if device.type == "cuda":
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
+    if distillation:
+        initial = opening_probe(game, model)
+        print(f"opening_before={initial}", flush=True)
+        (directory / "opening_before.json").write_text(json.dumps(initial), encoding="utf-8")
     komi_window = []
     for step in range(1, args.iterations + 1):
         iteration = offset + step
@@ -515,6 +576,9 @@ def run(args):
                        certified_caps=int((~chunk.terminal & chunk.certified).sum()),
                        unresolved_caps=int((~chunk.terminal & ~chunk.certified).sum()),
                        peak_allocated_mb=0)
+        if distillation:
+            model.eval()
+            metrics["opening_after"] = opening_probe(game, model)
         if args.reuse != "off":
             counts = decide.counts()
             scheduled = counts["scheduled"]
@@ -595,21 +659,40 @@ def run(args):
         (directory / "arena.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
         if args.baseline:
             opponent = deepcopy(inference).eval()
-            opponent.load_state_dict(torch.load(directory / f"model_{anchor_round}.pt",
-                                                map_location=device, weights_only=True))
             anchor = TensorSearch(game, opponent, args.simulations, backend=args.search_backend, rescale_q=True,
                                   root_candidates=args.root_candidates)
+            # Reuse the opponent graph and refresh weights (including RoPE buffers) in place.
             anchor_decide = decision_fn(anchor, args.games // 2, device.type == "cuda" and not args.eager)
-            matches = {}
-            for label in ("raw", "search"):
-                report, actions = checkpoint_match(search, anchor, decide, anchor_decide, args.games,
-                                                   horizon, label == "search")
-                report.update(anchor_round=anchor_round, candidate_round=end_round,
-                              simulations=args.simulations if label == "search" else 0)
-                matches[label] = report
-                torch.save(actions, directory / f"match_{label}.pt")
-                print(f"{label} vs round {anchor_round}: {report}", flush=True)
-            (directory / "matches.json").write_text(json.dumps(matches, indent=2), encoding="utf-8")
+            opponents = [("", anchor_round, directory / f"model_{anchor_round}.pt")]
+            if args.control_r20:
+                opponents.append(("_cold", 20, args.control_r20))
+                if args.distill_from:
+                    opponents.append(("_initial_cold", 20, args.control_r20))
+            for suffix, opponent_round, path in opponents:
+                candidate_round = end_round
+                if suffix == "_initial_cold":
+                    # Last match only. Learner and optimizer have already been saved.
+                    candidate_round = 0
+                    inference.load_state_dict(torch.load(directory / "model_0.pt", map_location="cpu",
+                                                         weights_only=True))
+                weights = torch.load(path, map_location="cpu", weights_only=True)
+                if suffix and boundary and "boundary_embedding" not in weights:
+                    # The original R20 had no explicit boundary input.
+                    weights["boundary_embedding"] = torch.zeros_like(opponent.boundary_embedding)
+                opponent.load_state_dict(weights)
+                matches = {}
+                for label in ("raw", "search"):
+                    report, actions = checkpoint_match(search, anchor, decide, anchor_decide, args.games,
+                                                       horizon, label == "search")
+                    if distillation:
+                        report.update(audit_match(game, actions),
+                                      opponent="cold_r20" if suffix else "segment_start")
+                    report.update(anchor_round=opponent_round, candidate_round=candidate_round,
+                                  simulations=args.simulations if label == "search" else 0)
+                    matches[label] = report
+                    torch.save(actions, directory / f"match{suffix}_{label}.pt")
+                    print(f"{label} vs round {opponent_round}{suffix}: {report}", flush=True)
+                (directory / f"matches{suffix}.json").write_text(json.dumps(matches, indent=2), encoding="utf-8")
 
 
 def side5_steps(games, batch_size):
@@ -629,6 +712,8 @@ def arguments(argv=None):
     parser.add_argument("--curriculum-rounds", type=int, default=0,
                         help="Absolute length of the three-stage opening and learning rate schedule")
     parser.add_argument("--checkpoint", type=Path, help="Refresh a resumable ZIP every 10 rounds")
+    parser.add_argument("--distill-from", type=Path, help="Start side-five round 1 from a student result ZIP")
+    parser.add_argument("--control-r20", type=Path, help="Additional equal-budget comparison with cold-start R20 weights")
     parser.add_argument("--continue-from", type=Path,
                         help="Load a baseline ZIP and its komi. --iterations specifies additional rounds.")
     parser.add_argument("--side", type=int, default=3)

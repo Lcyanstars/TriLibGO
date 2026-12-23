@@ -25,7 +25,18 @@ Add C++ rule or encoder regressions to `tests/core_tests.cpp` using `test_<behav
 
 ## Commit & Pull Request Guidelines
 
-This snapshot has no `.git` metadata, so no historical commit convention is observable. Use short imperative commit subjects such as `Add endgame fixture validation`, and keep generated artifacts out unless they are intentional fixtures or reports. Pull requests should describe behavior changes, list commands run, link related issues, and include screenshots for Qt UI changes or report output.
+Use short imperative commit subjects such as `Add endgame fixture validation`, and keep generated artifacts out unless they are intentional fixtures or reports. Pull requests should describe behavior changes, list commands run, link related issues, and include screenshots for Qt UI changes or report output.
+
+## Experiment documentation
+
+Update [the experiment log](docs/experiment-log.md) in the same change as each
+meaningful experiment, rule, model, evaluation or training change. Record the
+question and rationale, implementation and reproduction command or configuration,
+evidence and limitations, decision and next step. Mark pending results and
+estimates explicitly. When results arrive, record hardware, dataset or run ID,
+budget, baseline, denominators and unresolved games where relevant. Link small
+reports or CSVs, keep weights and generated runs out of Git, and update the
+relevant README or runbook when an entry point changes.
 
 ## Security & Configuration Tips
 

@@ -1,7 +1,6 @@
 """Distill R240 on the central induced subgraph of a side-five Transformer."""
 
 import argparse
-from collections import Counter
 from io import BytesIO
 import json
 import math
@@ -16,7 +15,7 @@ import torch.nn.functional as F
 from .config import ModelConfig
 from .model import HoneycombTransformer, build_model, honeycomb_geometry
 from .tensor_game import TensorGame
-from .tensor_match import checkpoint_match
+from .tensor_match import audit_match, checkpoint_match
 from .tensor_search import TensorSearch
 from .tensor_train import decision_fn, sync
 from .topology import BoardTopology
@@ -165,26 +164,6 @@ def train_epoch(student, examples, optimizer, batch_size, epoch, epochs, peak_lr
             eta = elapsed * (steps * epochs - step) / (i + 1) / 60
             print(f"第 {epoch+1}/{epochs} 遍  {i+1}/{steps} 步  剩余更新约 {eta:.1f} 分钟", flush=True)
     return float(torch.stack(losses).mean())
-
-
-@torch.no_grad()
-def audit_match(game, actions):
-    """Report repetitions separately, without changing scoring or counting them as wins."""
-    state = game.new(len(actions))
-    history = []
-    for move in actions.to(game.device).T:
-        history.append(state[:, :game.n].sign().to(torch.int8))
-        state = game.step(state, move, game.features(state).liberties)
-    colors = torch.stack(history, 1).cpu().numpy()
-    lengths = state[:, -2].tolist()
-    repeated = []
-    for i, length in enumerate(lengths):
-        counts = Counter((t % 2, colors[i, t].tobytes()) for t in range(length))
-        repeated.append(max(counts.values()) >= 3)
-    unresolved = ((state[:, -3] < 2) & ~game.certified(state)).tolist()
-    early = int(((state[:, -2] <= 12) & (state[:, -3] >= 2)).sum())
-    return dict(mean_plies=sum(lengths) / len(lengths), ended_by_12=early,
-                threefold_games=sum(repeated), threefold_unresolved=sum(a and b for a, b in zip(repeated, unresolved)))
 
 
 @torch.no_grad()

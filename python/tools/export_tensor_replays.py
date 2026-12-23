@@ -66,11 +66,18 @@ def export(archive, output, rounds=None):
     with ZipFile(archive) as z:
         cfg = json.loads(z.read("settings.json"))
         metrics = {row["iteration"]: row for row in map(json.loads, z.read("metrics.jsonl").splitlines())}
-        matches = json.loads(z.read("matches.json")) if "matches.json" in z.namelist() else {}
         jobs = []
-        for name, info in matches.items():
-            players = (info["candidate_round"], info["anchor_round"])
-            jobs.append((f"match_{name}", info, players))
+        for suffix in ("", "_cold", "_initial_cold"):
+            summary = f"matches{suffix}.json"
+            if summary not in z.namelist():
+                continue
+            for mode, info in json.loads(z.read(summary)).items():
+                candidate, anchor = info["candidate_round"], info["anchor_round"]
+                if cfg.get("distillation"):
+                    # Equal round numbers can belong to two different training runs.
+                    candidate = f"T{candidate}"
+                    anchor = ("C" if suffix else "T") + str(anchor)
+                jobs.append((f"match{suffix}_{mode}", info, (candidate, anchor)))
         for number in rounds or [max(metrics)]:
             jobs.append((f"actions_{number}", metrics[number], None))
         for key, info, players in jobs:

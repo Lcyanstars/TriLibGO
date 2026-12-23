@@ -36,7 +36,10 @@ evidence and limitations, decision and next step. Mark pending results and
 estimates explicitly. When results arrive, record hardware, dataset or run ID,
 budget, baseline, denominators and unresolved games where relevant. Link small
 reports or CSVs, keep weights and generated runs out of Git, and update the
-relevant README or runbook when an entry point changes.
+relevant README or runbook when an entry point changes. Keep formal reports
+focused on conclusions, key implementation details and reproducible evidence.
+Keep per-game commentary, navigation notes and lengthy exploratory analysis in
+a local review directory under `artifacts`.
 
 ## Security & Configuration Tips
 

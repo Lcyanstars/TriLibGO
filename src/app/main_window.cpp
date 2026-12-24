@@ -38,12 +38,10 @@ MainWindow::MainWindow() {
     result_label_ = new QLabel(central);
     analysis_label_ = new QLabel(central);
     mode_ = new QComboBox(central);
-    mode_->addItems({"Local game", "Play Black vs R240", "Play White vs R240"});
-    mode_->setVisible(model_installed());
-    if (model_installed()) mode_->setCurrentIndex(1);
+    populate_modes();
     pass_button_ = new QPushButton("Pass", central);
     undo_button_ = new QPushButton("Undo", central);
-    retry_button_ = new QPushButton("Retry R240", central);
+    retry_button_ = new QPushButton("Retry opponent", central);
     auto* new_button = new QPushButton("New Game", central);
     board_side_spin_ = new QSpinBox(central);
     board_side_spin_->setMinimum(2);
@@ -218,9 +216,7 @@ MainWindow::MainWindow() {
             return;
         }
         QTextStream stream(&file);
-        const auto source = !in_match() ? "record" :
-            (mode_->currentIndex() == 1 ? "Black human / White R240" : "Black R240 / White human");
-        stream << QString::fromStdString(board_widget_->controller().serialized_record(source));
+        stream << QString::fromStdString(board_widget_->controller().serialized_record(match_source().toStdString()));
     });
     connect(replay_position_spin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) {
         board_widget_->controller().set_replay_index(value);

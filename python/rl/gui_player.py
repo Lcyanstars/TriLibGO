@@ -1,6 +1,7 @@
-"""Local side-three tensor-search opponent for the Qt desktop app."""
+"""Local tensor-search opponents for the Qt desktop app."""
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -8,18 +9,27 @@ from pathlib import Path
 import torch
 
 from .config import ModelConfig
-from .model import HoneycombNet
+from .model import build_model
 from .tensor_game import TensorGame
 from .tensor_search import TensorSearch
 
 
-def make_player(weights: Path) -> TensorSearch:
-    game = TensorGame(3, torch.device("cpu"), 11.5, liberty_planes=True)
-    config = ModelConfig(architecture="honeycomb", board_side=3, channels=64,
-                         residual_blocks=6, global_feature_count=9, action_size=55)
-    model = HoneycombNet(config, liberty_planes=True)
+def make_player(weights: Path, side: int = 3) -> TensorSearch:
+    if side == 5:
+        config = ModelConfig(architecture="transformer", board_side=5, channels=256,
+                             residual_blocks=3, global_feature_count=9, action_size=151,
+                             boundary_features=True)
+        komi, simulations, roots = 4.5, 128, 16
+    elif side == 3:
+        config = ModelConfig(architecture="honeycomb", board_side=3, channels=64,
+                             residual_blocks=6, global_feature_count=9, action_size=55)
+        komi, simulations, roots = 11.5, 64, 8
+    else:
+        raise ValueError("Expected a side 3 or side 5 opponent")
+    game = TensorGame(side, torch.device("cpu"), komi, liberty_planes=True)
+    model = build_model(config, liberty_planes=True)
     model.load_state_dict(torch.load(weights, map_location="cpu", weights_only=True))
-    return TensorSearch(game, model.eval(), simulations=64, rescale_q=True)
+    return TensorSearch(game, model.eval(), simulations=simulations, root_candidates=roots, rescale_q=True)
 
 
 @torch.inference_mode()
@@ -39,9 +49,14 @@ def reply(player: TensorSearch, moves: list[int]) -> int:
 
 
 def main() -> None:
-    torch.set_num_threads(1)
-    player = make_player(Path(sys.argv[1]))
-    print(json.dumps({"ready": True}), flush=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("weights", type=Path)
+    parser.add_argument("--side", type=int, choices=(3, 5), default=3)
+    args = parser.parse_args()
+    torch.set_num_threads(3 if args.side == 5 else 1)
+    player = make_player(args.weights, args.side)
+    budget = sum(width * visits for width, visits in player.stages)
+    print(json.dumps(dict(ready=True, side=args.side, komi=player.game.komi, simulations=budget)), flush=True)
     for line in sys.stdin:
         response = {}
         try:

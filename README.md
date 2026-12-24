@@ -9,10 +9,10 @@ pipeline** with CPU and single-GPU training, batched self-play and paired evalua
 
 ## Project Status
 
-The C++ engine and Qt app support play and replay. The side-3 graph model
-R240 is our reference player. We have distilled it into a Transformer and
-are testing transfer to the full side-5 board. Side-5 playing strength is
-still under evaluation.
+The Qt app supports human play against the side-5 R120 Transformer and
+the side-3 R240 graph model. Install either or both opponents using the
+[desktop play guide](docs/r240-gui.md). R120 was distilled from R240 and
+then trained on the full side-5 board.
 
 - [实验路线与证据索引](docs/experiment-log.md) covers the design decisions, benchmarks and results.
 - [边长 3 训练报告](docs/side3-training.md) covers R1–240 and links to the GUI.

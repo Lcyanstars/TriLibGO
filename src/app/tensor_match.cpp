@@ -15,8 +15,8 @@ QString project_root() {
     return QDir::cleanPath(QCoreApplication::applicationDirPath() + "/..");
 }
 
-QString weights_path() {
-    return project_root() + "/artifacts/tensor/gui/r240.pt";
+QString weights_path(const QString& name) {
+    return project_root() + "/artifacts/tensor/gui/" + name.toLower() + ".pt";
 }
 
 QString python_path() {
@@ -29,28 +29,52 @@ QString python_path() {
 
 }  // namespace
 
-bool MainWindow::model_installed() const {
-    return QFileInfo::exists(weights_path());
+void MainWindow::populate_modes() {
+    mode_->addItem("Local game");
+    const auto add = [this](const QString& name, int side, double komi, int simulations) {
+        if (!QFileInfo(weights_path(name)).isFile()) return;
+        for (auto human : {core::Stone::Black, core::Stone::White}) {
+            matches_.append(Match{name, side, komi, simulations, human});
+            const QString color = human == core::Stone::Black ? "Black" : "White";
+            mode_->addItem(QString("Play %1 vs %2 (side %3)").arg(color, name).arg(side));
+        }
+    };
+    add("R120", 5, 4.5, 128);
+    add("R240", 3, 11.5, 64);
+    mode_->setVisible(!matches_.isEmpty());
+    if (!matches_.isEmpty()) mode_->setCurrentIndex(1);
+}
+
+const MainWindow::Match* MainWindow::selected_match() const {
+    const int index = mode_->currentIndex();
+    return index > 0 ? &matches_.at(index - 1) : nullptr;
+}
+
+QString MainWindow::match_source() const {
+    if (!in_match()) return "record";
+    const auto& match = *selected_match();
+    return match.human == core::Stone::Black ? "Black human / White " + match.name
+                                              : "Black " + match.name + " / White human";
 }
 
 bool MainWindow::in_match() const {
-    return mode_->currentIndex() != 0 && !board_widget_->controller().is_replay_mode();
+    return selected_match() && !board_widget_->controller().is_replay_mode();
 }
 
 bool MainWindow::model_turn() const {
     const auto& state = board_widget_->controller().state();
-    const auto human = mode_->currentIndex() == 1 ? core::Stone::Black : core::Stone::White;
-    return in_match() && state.phase() == core::Phase::Playing && state.current_player() != human;
+    return in_match() && state.phase() == core::Phase::Playing && state.current_player() != selected_match()->human;
 }
 
 void MainWindow::start_game() {
     cancel_reply();
     auto& controller = board_widget_->controller();
-    if (mode_->currentIndex() != 0) {
+    if (const auto* match = selected_match()) {
         controller.clear_analysis_model();
-        controller.new_game({.side_length = 3, .komi = 11.5, .allow_suicide = false});
-        if (!worker_) start_worker();
+        controller.new_game({.side_length = match->side, .komi = match->komi, .allow_suicide = false});
+        if (!worker_ || worker_model_ != match->name) start_worker();
     } else {
+        stop_worker();
         controller.new_game({.side_length = board_side_spin_->value()});
     }
     board_widget_->update();
@@ -94,6 +118,8 @@ void MainWindow::player_failed(const QString& message) {
 
 void MainWindow::start_worker() {
     stop_worker();
+    const auto& match = *selected_match();
+    worker_model_ = match.name;
     player_error_.clear();
     worker_ = new QProcess(this);
     worker_->setWorkingDirectory(project_root());
@@ -105,7 +131,8 @@ void MainWindow::start_worker() {
         const auto error = QString::fromUtf8(worker_->readAllStandardError()).trimmed();
         player_failed(error.isEmpty() ? "Engine exited." : error.section('\n', -1));
     });
-    worker_->start(python_path(), {"-X", "utf8", "-m", "python.rl.gui_player", weights_path()});
+    worker_->start(python_path(), {"-X", "utf8", "-m", "python.rl.gui_player", weights_path(match.name),
+                                   "--side", QString::number(match.side)});
     QTimer::singleShot(60000, worker_, [this]() {
         if (!ready_) player_failed("Engine startup timed out.");
     });
@@ -131,6 +158,12 @@ void MainWindow::read_response() {
     while (worker_ && worker_->canReadLine()) {
         const auto response = QJsonDocument::fromJson(worker_->readLine()).object();
         if (response.value("ready").toBool()) {
+            const auto& match = *selected_match();
+            if (response.value("side").toInt() != match.side || response.value("komi").toDouble() != match.komi ||
+                response.value("simulations").toInt() != match.simulations) {
+                player_failed("Opponent settings mismatch.");
+                return;
+            }
             ready_ = true;
             refresh_ui();
             continue;
@@ -166,17 +199,19 @@ void MainWindow::update_match_controls() {
     finalize_button_->setVisible(!match);
     retry_button_->setVisible(match && !player_error_.isEmpty());
     pass_button_->setEnabled(playing && !thinking && (!match || state.move_number() >= 8));
-    const int first_human_ply = match && mode_->currentIndex() == 2 ? 2 : 1;
+    const int first_human_ply = match && selected_match()->human == core::Stone::White ? 2 : 1;
     undo_button_->setEnabled(!controller.is_replay_mode() && state.move_number() >= first_human_ply);
     if (!match) return;
+    const auto& opponent = *selected_match();
     QString status;
-    if (!player_error_.isEmpty()) status = "R240 error: " + player_error_;
+    if (!player_error_.isEmpty()) status = opponent.name + " error: " + player_error_;
     else if (!playing) status = "Game over";
-    else if (!ready_) status = "Loading R240...";
-    else if (thinking) status = "R240 is thinking...";
+    else if (!ready_) status = "Loading " + opponent.name + "...";
+    else if (thinking) status = opponent.name + " is thinking...";
     else status = "Your turn";
-    if (state.consecutive_passes() == 1 && !thinking && playing) status += "  (R240 passed)";
-    analysis_label_->setText("R240   /   64 simulations\nSide 3   /   Komi 11.5 to White\n" + status);
+    if (state.consecutive_passes() == 1 && !thinking && playing) status += "  (" + opponent.name + " passed)";
+    analysis_label_->setText(QString("%1   /   %2 simulations\nSide %3   /   Komi %4 to White\n%5")
+        .arg(opponent.name).arg(opponent.simulations).arg(opponent.side).arg(opponent.komi).arg(status));
     request_reply();
 }
 

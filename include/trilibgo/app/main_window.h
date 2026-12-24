@@ -30,7 +30,16 @@ private slots:
 
 private:
     bool load_selfplay_game(int game_number);
-    bool model_installed() const;
+    struct Match {
+        QString name;
+        int side;
+        double komi;
+        int simulations;
+        core::Stone human;
+    };
+    void populate_modes();
+    const Match* selected_match() const;
+    QString match_source() const;
     bool in_match() const;
     bool model_turn() const;
     void start_game();
@@ -44,6 +53,8 @@ private:
     void update_match_controls();
 
     QComboBox* mode_ = nullptr;
+    QList<Match> matches_;
+    QString worker_model_;
     QPushButton* pass_button_ = nullptr;
     QPushButton* undo_button_ = nullptr;
     QPushButton* retry_button_ = nullptr;

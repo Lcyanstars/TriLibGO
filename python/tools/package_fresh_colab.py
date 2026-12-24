@@ -15,6 +15,7 @@ INTRO = """
 
 1. R121–236 取 2,097,152 个训练局面，R237–240 另取 65,536 个验证样本。只开放中央 54 点并标记三个方向的盘外邻居，最多 8 遍，保留验证最优学生，做小盘换色评测。
 2. 开放 150 点，重置优化器。每轮 128 盘，每手 128 次模拟，16 个根候选。使用 BCE、75% 均匀与 25% 搜索差异加权回放、慢调贴目。每 40 轮减少一次随机开局比例。FP16 搜索，FP32 更新。
+   启动和恢复时从 11 步开始更新，回放池满 16 轮后每轮 178 步。单手采样权重最多为均匀采样的 4 倍。
 3. R120 对本次 R20，固定末轮实际贴目，64 组四手开局换色，分别测裸策略和搜索。正常结束自动下载结果，包含本段棋谱和指标。
 
 **防断线**　建议勾选 save_to_drive。蒸馏完成保存 student.zip，自弈每 10 轮更新 latest.zip，路径打印在下方。默认仅写运行时本地。断线后填入学生、滚动断点或中断下载的结果 ZIP 路径（Drive 路径须勾选挂载）。同一运行时单独重跑第 4 格会读取本次最新断点。重跑第 1 格会新建目录，路径留空时重新蒸馏。滚动恢复保留优化器、贴目历史和已生成的 R20 对手，重建回放池。选择 R120 存档时只补跑评测。首次断点前中断可从学生重新开始自弈。
@@ -147,6 +148,9 @@ def report(row):
                        for key, label in (("normal", "正常"), ("explore", "探索"), ("random", "随机"))
                        for r in [row["opening_colors"][key]])
     print(f"R{i}/120  贴目 {row['komi']} → {row['next_komi']}  {colors}  未定 {row['unresolved_caps']}")
+    print(f"回放 {row['replay_rounds']}/16  更新 {row['update_steps']} 步  "
+          f"本轮最大采样权重 {row['sampling_weight_max']:.2f} 倍  "
+          f"有效样本量 {row['sampling_ess']:.0f}/{row['training_moves']}")
     print(f"损失 {row['loss']:.3f}  扣熵 {row['loss_minus_entropy']:.3f}  策略 KL {row['policy_kl']:.3f}  "
           f"胜负 BCE {stats['value_loss']}  MSE {row['value_mse']}  梯度范数 {stats['grad_norm_mean']:.2f}")
     print(f"中盘采样占比 {pct(row['middle_sampling_fraction'])}  首选一致 {pct(mid['top1_agreement'])}  "
@@ -172,7 +176,7 @@ output = Path(tempfile.mkdtemp(prefix="selfplay_", dir=work))
 cmd = [sys.executable, "-X", "utf8", "-u", "-m", "python.rl.tensor_train",
        "--baseline", "--device", "cuda", "--side", "5", "--architecture", "transformer",
        "--blocks", "3", "--channels", "256", "--batch-size", "256", "--games", "128",
-       "--simulations", "128", "--root-candidates", "16", "--steps", "178", "--window", "16",
+       "--simulations", "128", "--root-candidates", "16", "--steps", "178", "--window", "16", "--replay-warmup",
        "--search-backend", "triton", "--verify-search", "--fp16-search", "--fusion", "all", "--reuse", "both",
        "--value-objective", "bce", "--surprise-fraction", "0.25", "--komi", "5.5", "--auto-komi", "--stable-komi",
        "--curriculum-rounds", "120", "--iterations", str(120-offset), "--match-round", "20",

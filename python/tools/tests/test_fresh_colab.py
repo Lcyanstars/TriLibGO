@@ -32,6 +32,7 @@ class FreshColabTests(unittest.TestCase):
         self.assertIn('"--match-round", "20"', train)
         self.assertIn('"--distill-from"', train)
         self.assertIn('"--stable-komi"', train)
+        self.assertIn('"--replay-warmup"', train)
         self.assertNotIn("\ufffd", "".join(cells.values()))
 
 

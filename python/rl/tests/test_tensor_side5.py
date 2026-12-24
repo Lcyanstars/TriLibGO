@@ -97,7 +97,8 @@ class SideFiveTests(unittest.TestCase):
             checkpoint = root / "latest.zip"
             common = ["--baseline", "--side", "5", "--architecture", "honeycomb",
                       "--device", "cpu", "--games", "8",
-                      "--horizon", "6", "--steps", "1", "--batch-size", "8", "--blocks", "1",
+                      "--horizon", "6", "--steps", "4", "--batch-size", "8", "--blocks", "1",
+                      "--window", "2", "--replay-warmup", "--surprise-fraction", "0.25",
                       "--channels", "8", "--simulations", "64", "--curriculum-rounds", "3",
                       "--checkpoint", str(checkpoint)]
             first, second = root / "first", root / "second"
@@ -124,12 +125,18 @@ class SideFiveTests(unittest.TestCase):
             rows = [json.loads(line) for path in (first, second)
                     for line in (path / "metrics.jsonl").read_text().splitlines()]
             self.assertEqual([r["training_moves"] for r in rows], [32, 44, 46])
+            self.assertEqual([r["update_steps"] for r in rows], [2, 4, 2])
+            self.assertEqual([r["learner"]["samples"] for r in rows], [16, 32, 16])
+            adam = torch.load(second / "optimizer_3.pt", map_location="cpu", weights_only=True)
+            self.assertEqual(next(iter(adam["state"].values()))["step"].item(), 8)
             self.assertEqual([r["opening_games"]["normal"] for r in rows], [2, 4, 5])
             for i, r in enumerate(rows, 1):
                 self.assertEqual(r["lr"], baseline_lr(i, 3))
                 self.assertGreaterEqual(r["policy_kl"], -1e-5)
                 self.assertIsNone(r["value_mse"])
-                self.assertEqual(r["learner"]["samples"], 8)
+                self.assertLessEqual(r["sampling_weight_max"], 4.)
+                self.assertGreater(r["sampling_ess"], 0.)
+                self.assertLessEqual(r["sampling_ess"], r["training_moves"] + 1e-4)
                 self.assertEqual(r["fresh"]["middle"]["samples"], 8)
                 self.assertIsNone(r["fresh"]["last"]["value_accuracy"])
                 self.assertEqual(r["games_summary"]["all"]["mean_plies"], 6)

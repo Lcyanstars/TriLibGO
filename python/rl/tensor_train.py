@@ -180,6 +180,11 @@ def loss(model, game, chunk, indices, stats=None, value_objective="mse"):
     return (policy + known * value_loss + terminal * (0.5 * ownership + 0.25 * score) + 0.3 * liberty).mean()
 
 
+def replay_steps(steps, rounds, window):
+    """Keep updates per available chunk roughly constant, including after a restart."""
+    return max(1, round(steps * rounds / window))
+
+
 def learn(game, model, optimizer, replay, steps, batch_size, stats=None, value_objective="mse"):
     # Exclude forced openings from all heads, including value and ownership.
     samples = []
@@ -338,14 +343,20 @@ def stable_komi(komi, record, vertices, history=None):
 
 
 def replay_weights(surprise, valid, fraction):
-    """Preserve each game's original mass, cap KL spikes and fall back to uniform."""
+    """Preserve each game's mass and limit final weights to 4x uniform."""
     mask = valid.float()
     count = mask.sum(0)
     raw = surprise.clamp_min(0.).masked_fill(~valid, 0.)
     capped = raw.minimum(4 * raw.sum(0) / count.clamp_min(1))
     total = capped.sum(0)
     scaled = capped * (count / total.clamp_min(1e-6))
-    return mask.lerp(torch.where(total > 1e-6, scaled, mask), fraction)
+    weights = mask.lerp(torch.where(total > 1e-6, scaled, mask), fraction)
+    # Normalizing sparse KL can undo the raw cap. Distribute excess within
+    # each game in proportion to the space left below the final cap.
+    bounded = weights.clamp_max(4.)
+    excess = (weights - bounded).sum(0)
+    room = 4 * mask - bounded
+    return bounded + room * (excess / room.sum(0).clamp_min(1))
 
 
 def baseline_lr(iteration, iterations, peak=6e-4):
@@ -638,7 +649,8 @@ def run(args):
                 optimizer.param_groups[0]["lr"] = lr
             start = time.perf_counter()
             stats = LearnerStats() if args.baseline else None
-            loss_value = learn(game, model, optimizer, replay, args.steps, args.batch_size, stats, args.value_objective)
+            updates = replay_steps(args.steps, len(replay), args.window) if args.replay_warmup else args.steps
+            loss_value = learn(game, model, optimizer, replay, updates, args.batch_size, stats, args.value_objective)
             if args.fp16_search:
                 # Update in place: CUDA graph replays reference the same weight addresses.
                 inference.load_state_dict(model.state_dict())
@@ -691,7 +703,7 @@ def run(args):
             training_moves = int(chunk.trainable.sum())
             available = chunk.trainable & known
             entropy = -(chunk.target * chunk.target.clamp_min(1e-20).log()).sum()
-            learning = stats.summary(args.steps * args.batch_size)
+            learning = stats.summary(updates * args.batch_size)
             if not math.isfinite(learning["grad_norm_max"]):
                 raise FloatingPointError(f"Nonfinite gradient norm in round {iteration}")
             metrics["loss_minus_entropy"] = objective - learning["target_entropy"]
@@ -699,10 +711,12 @@ def run(args):
                 progress = chunk.trainable.cumsum(0) / chunk.trainable.sum(0).clamp_min(1)
                 mid = (progress > 1/3) & (progress <= 2/3)
                 metrics["middle_sampling_fraction"] = float((chunk.weights * mid).sum()) / training_moves
+                metrics["sampling_weight_max"] = float(chunk.weights.max())
+                metrics["sampling_ess"] = float(chunk.weights.sum().square() / chunk.weights.square().sum())
             metrics.update(lr=optimizer.param_groups[0]["lr"], training_moves=training_moves,
                            policy_kl=learning["policy_kl"], value_mse=learning["value_mse"],
                            learner=learning, fresh=fresh, games_summary=game_summary(chunk, groups),
-                           replay_rounds=len(replay), forced_moves=moves - training_moves,
+                           replay_rounds=len(replay), update_steps=updates, forced_moves=moves - training_moves,
                            training_samples_per_second=learning["samples"] / train_seconds,
                            opening_games={k: s.stop - s.start for k, s in groups.items()},
                            random_plies=plan.random_plies if args.mixed_openings else 0,
@@ -848,6 +862,8 @@ def arguments(argv=None):
     parser.add_argument("--batch-size", type=int, default=256)
     parser.add_argument("--steps", type=int, default=128)
     parser.add_argument("--window", type=int, default=4)
+    parser.add_argument("--replay-warmup", action="store_true",
+                        help="Scale --steps by the fraction of the replay window filled, including on resume")
     parser.add_argument("--seed", type=int, default=37)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--evaluate-only", action="store_true", help="Replay evaluation without training or saving progress")

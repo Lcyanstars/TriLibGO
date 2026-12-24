@@ -6,7 +6,7 @@ import torch
 from python.rl.model import ModelOutputs
 from python.rl.tensor_game import TensorGame
 from python.rl.tensor_metrics import LearnerStats
-from python.rl.tensor_train import Chunk, loss, replay_weights, stable_komi
+from python.rl.tensor_train import Chunk, loss, replay_steps, replay_weights, stable_komi
 
 
 def window(komi, wins, state=None, known=100):
@@ -17,6 +17,32 @@ def window(komi, wins, state=None, known=100):
 
 
 class FreshRunTests(unittest.TestCase):
+    def test_replay_warmup_budget(self):
+        steps = [replay_steps(178, n, 16) for n in range(1, 17)]
+        self.assertEqual([steps[i-1] for i in (1, 4, 8, 16)], [11, 44, 89, 178])
+        self.assertEqual(sum(steps) + 104 * 178, 20025)
+        self.assertEqual(replay_steps(1, 1, 16), 1)
+
+    def test_final_sampling_cap_redistributes_within_each_game(self):
+        valid = torch.ones(240, 4, dtype=torch.bool)
+        valid[:4, 1] = False
+        valid[150:, 1] = False
+        valid[:, 3] = False
+        kl = torch.zeros_like(valid, dtype=torch.float)
+        kl[0, 0] = .0001
+        kl[4:6, 1] = 1.
+        kl[~valid] = 100.
+        for fraction in (.25, 1.):
+            weights = replay_weights(kl, valid, fraction)
+            self.assertEqual(weights[0, 0].item(), 4.)
+            self.assertEqual(weights[4, 1].item(), 4.)
+            self.assertLessEqual(weights.max().item(), 4.)
+            self.assertGreaterEqual(weights[valid].min().item(), 1 - fraction)
+            self.assertFalse(weights[~valid].any())
+            torch.testing.assert_close(weights.sum(0), valid.float().sum(0))
+            torch.testing.assert_close(weights[1:, 0], torch.full((239,), 236 / 239))
+            torch.testing.assert_close(weights[:, 2], torch.ones(240))
+
     def test_stable_komi_uses_persistent_evidence_at_same_komi(self):
         k, state = window(5.5, 44)
         self.assertEqual(k, 5.5)

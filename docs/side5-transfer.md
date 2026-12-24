@@ -2,7 +2,7 @@
 
 [续训到 R120](#续训到-r120) · [实验路线](experiment-log.md) · [教师训练](side3-training.md) · [训练实现](tensor-training.md) · [从零逐轮数据](side5-cold-rounds.csv) · [蒸馏逐遍数据](distill-r240.csv)
 
-**[G4 已完成 20 轮](#g4-实测与结论)**　取验证综合误差最低的 E8，开放 150 点，用较低学习率自弈。小盘模仿已经接近教师，下一项不确定性主要是大盘的价值估计、停着时机和循环。下文 R0 指仅蒸馏的学生，冷启动 R20 指此前从随机权重开始的边长 5 模型，迁移 R20 指本次完成 20 轮自弈的学生。三者需分开比较。
+**[重新蒸馏的 R120 已完成](#a100-实测与结论)**　A100 上从新学生连续训练到 R120。每手 128 模拟，R120 对同次训练的 R20 为 111 胜、13 负、4 未定。下文 [G4 旧实验](#g4-实测与结论)的迁移 R20、冷启动 R20 与本次对手各自独立。R0 指各次实验中仅蒸馏的学生。
 
 ## 重新蒸馏与 120 轮自弈
 
@@ -19,6 +19,68 @@ python -m python.tools.package_fresh_colab TriLibGo_tensor_s3_run_2lnbip4v.zip
 - **最终采样上限**　混合后再将单手权重限制为均匀采样的 4 倍，超出部分按盘内各有效手到上限的剩余额度分配。每盘总权重保持为可训练手数。每轮记录新采集数据的最大权重 `sampling_weight_max` 和有效样本量 `sampling_ess = (Σw)² / Σw²`。与本轮 `training_moves` 比较可判断权重集中程度。
 - **贴目**　`--auto-komi --stable-komi` 从 5.5 目开始，前 10 轮预热，R20 首次检查。每 10 轮只汇总正常开局，要求已判定至少 256 盘且覆盖至少 80%，和棋计半分。黑得分率高于 57.5% 加一目，低于 42.5% 减一目，连续两个合格窗口同方向超出 45%–55% 也调一目。换目清空旧方向证据，紧接的窗口要反向调整须超出 40%–60%。回放样本沿用采集时的贴目，固定 5.5 目探针独立记录。
 - **保存与评测**　蒸馏完成保存 `student.zip`，每十轮更新 `latest.zip`。可把对应路径填入首格恢复，Drive 路径需挂载。滚动包带模型、优化器、贴目状态、本段指标和已生成的 R20 对手，恢复重建回放。末轮用本次 R20 作对手，按 R120 实际贴目和种子 73120 的 64 组新开局换色，裸策略和搜索各 128 盘。最后下载本段结果。未勾选 Drive 时断开并释放运行时会失去未下载的文件。
+
+### A100 实测与结论
+
+结果包 `TriLibGo_fresh120_92etwtj2_selfplay_ptcxdide.zip`，训练代码 `4743207`。Small 共 1,413,509 个参数。蒸馏 8 遍，验证集策略 KL 0.00615，首选一致率 93.53%。小盘 64 模拟对教师 130 胜、107 负、19 未定，配对下界 46.88%，不足以宣称超过教师。
+
+**棋力**　边长 5 固定黑贴白 4.5 目，用种子 73120 生成 64 组四手开局，交换执色。两种模式实际开局相同。按整组有放回重采样 4,096 次，未定计零分，取第 5 百分位作为单侧 95% 下界。表中顺序为胜 / 负 / 未定。
+
+| R120 对本次 R20 | 128 盘合计 | R120 执黑 | R120 执白 | 配对下界 | 三次重复 |
+|---|---|---|---|---:|---:|
+| 双方裸策略 | 114 / 5 / 9 | 55 / 4 / 5 | 59 / 1 / 4 | 84.38% | 14 |
+| 双方 128 模拟 | 111 / 13 / 4 | 54 / 9 / 1 | 57 / 4 / 3 | 80.47% | 5 |
+
+搜索对战有 51 组双胜、6 组各胜一盘、3 组双负，另 4 组含未定。把全部 14 盘截断局改为未定，仍有 105 胜、9 负，配对下界 75.78%。独立回放验证两种模式的 54,730 手，核对合法性、提子和终局分数。搜索组的 4 盘未定和 1 盘保底局均出现周期尾段。两种模式同时改变双方搜索预算，无法用胜局差估计搜索本身的收益。
+
+**后半程复核**　CPU FP32 裸策略，4.5 目、种子 73121、64 组新开局。R120 对 R80 为 84 胜、37 负、7 未定，配对下界 59.18%。只认双停胜局仍有 77 胜、32 负、19 未定，下界 53.13%。支持 R80 之后裸策略继续增强。尚未测试同期双方使用 128 模拟时的差距。
+
+用 [audit_tensor_replays](../python/tools/audit_tensor_replays.py) 复核补测。双方共 17 次可立即双停取胜，R120 在两盘棋里合计错过 5 次，最终两盘均胜。对 R20 的 128 模拟评测中，双方共 6 次可立即取胜，均已兑现。该样本不足以判断搜索能否消除这类失误。
+
+**训练信号**　[逐轮损失分解](side5-fresh120-loss.csv)使用同一回放批的目标熵和各头有效标签比例。表中损失项取逐轮均值，胜负 BCE 只在已判样本上求均值。中盘准确率用更新前的模型预测，每盘取可训练区间中点，分母为已判局。
+
+| 轮次 | 总损失 | 目标熵 | 扣熵后 | 策略 KL | 胜负 BCE | 中盘准确率 |
+|---|---:|---:|---:|---:|---:|---:|
+| 11–20 | 3.959 | 2.825 | 1.134 | 0.144 | 0.347 | 86.4% / 1,277 |
+| 41–60 | 3.699 | 2.513 | 1.186 | 0.286 | 0.283 | 85.7% / 2,551 |
+| 61–80 | 3.564 | 2.334 | 1.229 | 0.340 | 0.278 | 82.2% / 2,552 |
+| 101–120 | 3.402 | 2.140 | 1.262 | 0.366 | 0.286 | 85.8% / 2,546 |
+
+- R11–20 至 R101–120 总损失下降 0.557，目标熵下降 0.685，扣熵损失上升 0.128。搜索标签更集中，同时回放策略 KL 增大。R22 起每步都触发梯度裁剪。对手、开局分布和标签都在变，评估棋力应优先看固定对战。
+- 冻结 R115，在 R116–117 拟合中盘价值缩放，用 R118–120 的 379 盘已判局验证，另有 5 盘未定。中盘准确率 84.2%，12 次反向且绝对价值超过 0.9 的预测占平方误差的 27.1%。乘以 0.892 后 MSE 从 0.449 降到 0.436，仅为离线校准试验。
+- R40 结束后唯一一次换目，从 5.5 调到 4.5。R81–120 正常组黑胜 1,557 / 3,186，白胜 1,629 / 3,186，14 盘未定。固定 5.5 目的第九手探针从 R17 起每轮均为 0 / 256 首选停着。
+- 15,360 盘中双停 14,173、截断保底 1,122、未定 65。三次重复 8 盘，含 1 盘未定。实际更新 20,025 步，抽样 5,126,400 次。14 轮有权重触及 4 倍上限，逐轮 ESS 比例平均 85.6%，最低 83.1%。本次多项改动同时上线，没有单项消融证据。
+- A100-SXM4-40GB，PyTorch 2.14.1+cu130。各轮合计 8,117 秒，自弈 7,109 秒、更新 997 秒，另计蒸馏、评测与存档。自弈 3,478,561 有效手，约 489 手/秒，扣强制开局后可训练 3,464,481 手。净省推理 33.8%，峰值分配 / 预留 4,695 / 17,278 MiB。
+
+复核命令如下。详细选局留在本地复盘目录。
+
+```powershell
+$run = "TriLibGo_fresh120_92etwtj2_selfplay_ptcxdide.zip"
+$out = "artifacts/review/fresh120_ptcxdide"
+python -m python.tools.diagnose_tensor_loss $run --output docs/side5-fresh120-loss.csv
+python -m python.tools.export_tensor_replays $run --rounds 20 60 80 100 120 --output $out
+python -m python.tools.audit_tensor_replays "$out/match_raw.jsonl" "$out/match_search.jsonl"
+python -m python.tools.probe_value_calibration $run --reference 115 --fit-rounds 2 --holdout-rounds 3
+```
+
+CPU 补测使用 PyTorch 2.11.0，按 [checkpoint_match](../python/rl/tensor_match.py) 的确定性裸策略选择每手，首四手均匀随机。
+
+```python
+from zipfile import ZipFile
+import torch
+from python.rl.tensor_game import TensorGame
+from python.rl.tensor_match import audit_match, checkpoint_match
+from python.rl.tensor_search import TensorSearch
+from python.tools.audit_transfer import load_net
+
+torch.set_num_threads(4)
+game = TensorGame(5, torch.device("cpu"), 4.5, liberty_planes=True)
+with ZipFile("TriLibGo_fresh120_92etwtj2_selfplay_ptcxdide.zip") as z:
+    engines = [TensorSearch(game, load_net(z, f"model_{r}.pt"), 128, root_candidates=16,
+                            rescale_q=True) for r in (120, 80)]
+report, moves = checkpoint_match(*engines, None, None, 128, 300, False, seed=73121)
+print(report, audit_match(game, moves))
+```
 
 ### 中断恢复
 

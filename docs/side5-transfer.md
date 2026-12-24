@@ -52,12 +52,28 @@ python -m python.tools.package_fresh_colab TriLibGo_tensor_s3_run_2lnbip4v.zip
 - 15,360 盘中双停 14,173、截断保底 1,122、未定 65。三次重复 8 盘，含 1 盘未定。实际更新 20,025 步，抽样 5,126,400 次。14 轮有权重触及 4 倍上限，逐轮 ESS 比例平均 85.6%，最低 83.1%。本次多项改动同时上线，没有单项消融证据。
 - A100-SXM4-40GB，PyTorch 2.14.1+cu130。各轮合计 8,117 秒，自弈 7,109 秒、更新 997 秒，另计蒸馏、评测与存档。自弈 3,478,561 有效手，约 489 手/秒，扣强制开局后可训练 3,464,481 手。净省推理 33.8%，峰值分配 / 预留 4,695 / 17,278 MiB。
 
+### 固定局面复测
+
+[CPU 工具](../python/tools/audit_fresh120.py)逐手核对合法性和每轮已判盘数、黑胜数。在同一批 R116–120 自弈上比较五个更早的检查点。每盘每阶段最多取一例，盘号从零开始，偶数盘取已下 t 手、奇数盘取已下 t+1 手的局面，排除已双停的局面和最终未定局。640 盘中有 633 盘已判，其中 573 盘双停、60 盘按保底判胜。选择 R115 为最新被测模型，避免评测时已训练过这些棋谱。
+
+| 已下手数 | 样本 | R20 → R115 实战下一手命中 | 胜负 MSE | MSE 差的 95% 区间 |
+|---|---:|---:|---:|---:|
+| 40–41 | 633 | 20.9% → 28.9% | 0.927 → 1.188 | +0.171 至 +0.354 |
+| 80–81 | 633 | 25.1% → 33.6% | 0.738 → 0.946 | +0.119 至 +0.295 |
+| 110–111 | 633 | 25.8% → 29.7% | 0.484 → 0.464 | −0.086 至 +0.046 |
+| 140–141 | 632 | 22.2% → 26.1% | 0.216 → 0.167 | −0.095 至 −0.006 |
+
+[全表](side5-fresh120-fixed.csv)中 top1、nll 衡量对含探索的实战落子的预测，不能据此判断最优着。MSE 用行棋方价值和实际胜负 ±1 计算。区间按盘配对重采样 5,000 次，取差值的 2.5% 和 97.5% 分位，只反映这批棋的盘间变化。后期自弈偏向同一训练谱系的策略，不能外推到任意对手。
+
+80–81 手时，R115 有 261 次绝对价值超过 0.9，其中 46 次方向错误，R20 为 103 次中错 6 次。分阶段在 R116–117 上拟合使均方误差最小的 0–1 乘数，在 R118–120 的 379 盘上验证。R115 此阶段乘 0.560 后 MSE 从 0.959 降到 0.830，仍高于 R20 的 0.770。140–141 手乘 0.960 仅从 0.169 降到 0.167。缩放只改变幅度，未改善方向，也未测试对搜索胜率的影响。
+
 复核命令如下。详细选局留在本地复盘目录。
 
 ```powershell
 $run = "TriLibGo_fresh120_92etwtj2_selfplay_ptcxdide.zip"
 $out = "artifacts/review/fresh120_ptcxdide"
 python -m python.tools.diagnose_tensor_loss $run --output docs/side5-fresh120-loss.csv
+python -m python.tools.audit_fresh120 $run --output docs/side5-fresh120-fixed.csv
 python -m python.tools.export_tensor_replays $run --rounds 20 60 80 100 120 --output $out
 python -m python.tools.audit_tensor_replays "$out/match_raw.jsonl" "$out/match_search.jsonl"
 python -m python.tools.probe_value_calibration $run --reference 115 --fit-rounds 2 --holdout-rounds 3

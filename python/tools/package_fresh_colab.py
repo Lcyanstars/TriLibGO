@@ -1,4 +1,4 @@
-﻿"""Build the fresh R240 distillation + side-five R1-120 Colab notebook."""
+"""Build the fresh R240 distillation + side-five R1-120 Colab notebook."""
 
 import argparse
 import ast
@@ -17,14 +17,14 @@ INTRO = """
 2. 开放 150 点，重置优化器。每轮 128 盘，每手 128 次模拟，16 个根候选。使用 BCE、75% 均匀与 25% 搜索差异加权回放、慢调贴目。每 40 轮减少一次随机开局比例。FP16 搜索，FP32 更新。
 3. R120 对本次 R20，固定末轮实际贴目，64 组四手开局换色，分别测裸策略和搜索。正常结束自动下载结果，包含本段棋谱和指标。
 
-**防断线**　建议勾选 save_to_drive。蒸馏完成保存 student.zip，自弈每 10 轮更新 latest.zip，路径打印在下方。默认仅写运行时本地。断线后可填写同一实验的学生或滚动 ZIP 路径（Drive 路径须勾选挂载），留空始终重新蒸馏。滚动恢复保留优化器、贴目历史和已生成的 R20 对手，重建回放池。已完成 R120 的存档无需再训练。
+**防断线**　建议勾选 save_to_drive。蒸馏完成保存 student.zip，自弈每 10 轮更新 latest.zip，路径打印在下方。默认仅写运行时本地。断线后填入学生、滚动断点或中断下载的结果 ZIP 路径（Drive 路径须勾选挂载）。同一运行时单独重跑第 4 格会读取本次最新断点。重跑第 1 格会新建目录，路径留空时重新蒸馏。滚动恢复保留优化器、贴目历史和已生成的 R20 对手，重建回放池。选择 R120 存档时只补跑评测。首次断点前中断可从学生重新开始自弈。
 """
 
 SETTINGS = '''
 #@title 1 · 检查设备和存档
 import base64, json, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 from google.colab import files
 import torch
 
@@ -45,25 +45,54 @@ def write_source(name, content):
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(content, encoding="utf8")
 
+def read_checkpoint(path):
+    with ZipFile(path) as z:
+        cfg = json.loads(z.read("settings.json"))
+        if ((cfg.get("distillation") or {}).get("teacher_round") != 240 or not cfg.get("stable_komi")
+                or (cfg.get("match_round"), cfg.get("curriculum_rounds"), cfg.get("value_objective"),
+                    cfg.get("surprise_fraction")) != (20, 120, "bce", .25)):
+            raise ValueError("请选择本次实验的训练断点。")
+        step = cfg["iterations"]
+        needed = {"metrics.jsonl", f"model_{step}.pt"}
+        if step >= 20:
+            needed.add("model_20.pt")
+        if step < 120:
+            needed.add(f"optimizer_{step}.pt")
+        if not 0 < step <= 120 or not needed.issubset(z.namelist()):
+            raise ValueError(f"R{step} 断点缺少训练或评测所需的文件。")
+        rows = z.read("metrics.jsonl").splitlines()
+        if not rows or json.loads(rows[-1])["iteration"] != step:
+            raise ValueError("断点轮数与训练指标不符。")
+        return step
+
+def resume_source(path, work):
+    source = Path(path.strip()).expanduser().resolve(strict=True)
+    with ZipFile(source) as z:
+        # An interrupted download has the planned end round outside and the real checkpoint inside.
+        nested = None
+        if "latest.zip" in z.namelist() and "model_120.pt" not in z.namelist():
+            nested = "latest.zip"
+        elif "student.zip" in z.namelist() and "model_120.pt" not in z.namelist():
+            nested = "student.zip"
+        if nested:
+            with z.open(nested) as src, tempfile.NamedTemporaryFile(dir=work, suffix=".zip", delete=False) as dst:
+                shutil.copyfileobj(src, dst)
+                source = Path(dst.name)
+    with ZipFile(source) as z:
+        if "student.pt" in z.namelist() and json.loads(z.read("settings.json")).get("teacher_round") == 240:
+            return source, 0
+    return source, read_checkpoint(source)
+
 student = backup / "student.zip"
 checkpoint = backup / "latest.zip"
 previous, offset = None, 0
 if resume_path.strip():
-    source = Path(resume_path.strip())
-    with ZipFile(source) as z:
-        cfg = json.loads(z.read("settings.json"))
-        if "student.pt" in z.namelist() and cfg.get("teacher_round") == 240:
-            student = source
-        elif (cfg.get("distillation") or {}).get("teacher_round") == 240 and cfg.get("stable_komi") and (
-                cfg.get("match_round"), cfg.get("curriculum_rounds"), cfg.get("value_objective"),
-                cfg.get("surprise_fraction")) == (20, 120, "bce", .25):
-            offset = cfg["iterations"]
-            if not 0 < offset < 120 or f"optimizer_{offset}.pt" not in z.namelist():
-                raise ValueError("需要本次实验 R1–119 的完整训练断点。")
-            previous = source
-        else:
-            raise ValueError("请选择本实验的 student.zip 或 latest.zip。")
-print(gpu, "运行目录", work, "存档目录", backup, "自弈起始轮", offset + 1)
+    source, offset = resume_source(resume_path, work)
+    if offset:
+        previous = source
+    else:
+        student = source
+print(gpu, "运行目录", work, "存档目录", backup, "仅补跑评测" if offset == 120 else f"自弈起始轮 {offset+1}")
 print("学生", student, "滚动存档", checkpoint)
 '''
 
@@ -131,6 +160,14 @@ def report(row):
           f"{row.get('peak_reserved_mb', 0):.0f} MiB  省推理 {pct(row['reuse']['saved_fraction'])}  "
           f"剩余约 {(time.monotonic()-started)/(i-offset)*(120-i)/3600:.2f} 小时（不含评测）", flush=True)
 
+# Read this run's checkpoint on every invocation, including a retry of this cell alone.
+if checkpoint.exists():
+    latest = read_checkpoint(checkpoint)
+    if latest > offset:
+        previous, offset = checkpoint, latest
+        print(f"自动恢复本次 R{offset} 断点")
+if offset == 120:
+    print("训练已完成，仅补跑 R120 对 R20 和基准评测。")
 output = Path(tempfile.mkdtemp(prefix="selfplay_", dir=work))
 cmd = [sys.executable, "-X", "utf8", "-u", "-m", "python.rl.tensor_train",
        "--baseline", "--device", "cuda", "--side", "5", "--architecture", "transformer",
@@ -139,7 +176,11 @@ cmd = [sys.executable, "-X", "utf8", "-u", "-m", "python.rl.tensor_train",
        "--search-backend", "triton", "--verify-search", "--fp16-search", "--fusion", "all", "--reuse", "both",
        "--value-objective", "bce", "--surprise-fraction", "0.25", "--komi", "5.5", "--auto-komi", "--stable-komi",
        "--curriculum-rounds", "120", "--iterations", str(120-offset), "--match-round", "20",
-       "--match-seed", "73120", "--checkpoint", str(checkpoint), "--output", str(output)]
+       "--match-seed", "73120", "--output", str(output)]
+if offset == 120:
+    cmd.append("--evaluate-only")
+else:
+    cmd.extend(["--checkpoint", str(checkpoint)])
 if previous:
     cmd.extend(["--continue-from", str(previous)])
 else:
@@ -156,11 +197,16 @@ for label, r in json.loads((output / "matches.json").read_text()).items():
 DOWNLOAD = '''
 #@title 5 · 保存结果（中断时也可以单独运行）
 if "output" in globals() and (output / "settings.json").exists():
-    if student.exists():
-        shutil.copy2(student, output / "student.zip")
-    if checkpoint.exists() and not (output / "optimizer_120.pt").exists():
-        shutil.copy2(checkpoint, output / "latest.zip")
-    result = Path(shutil.make_archive(str(work / f"TriLibGo_{work.name}_{output.name}"), "zip", output))
+    result = work / f"TriLibGo_{work.name}_{output.name}.zip"
+    saved = checkpoint if checkpoint.exists() else previous
+    with ZipFile(result, "w", compression=ZIP_DEFLATED) as z:
+        for path in sorted(output.iterdir()):
+            if path.is_file() and path.name not in ("student.zip", "latest.zip"):
+                z.write(path, path.name)
+        if student.exists():
+            z.write(student, "student.zip")
+        if saved and not (output / "model_120.pt").exists():
+            z.write(saved, "latest.zip")
     if save_to_drive:
         print("Drive 副本", shutil.copy2(result, backup))
 else:

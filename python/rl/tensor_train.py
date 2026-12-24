@@ -372,7 +372,7 @@ def load_baseline(archive, model, optimizer):
         weights = torch.load(BytesIO(z.read(f"model_{iteration}.pt")), map_location="cpu", weights_only=True)
         model.load_state_dict(weights)
         name = f"optimizer_{iteration}.pt"
-        restored = name in z.namelist()
+        restored = optimizer is not None and name in z.namelist()
         if restored:
             optimizer.load_state_dict(torch.load(BytesIO(z.read(name)), map_location="cpu", weights_only=True))
         return iteration, float(last["next_komi"]), restored
@@ -432,6 +432,11 @@ def save_progress(path, directory, model, optimizer, metrics):
     settings = json.loads((directory / "settings.json").read_text(encoding="utf-8"))
     settings["iterations"] = iteration
     path.parent.mkdir(exist_ok=True, parents=True)
+    if path.exists():
+        with ZipFile(path) as existing:
+            saved = json.loads(existing.read("settings.json"))["iterations"]
+        if saved >= iteration:
+            raise ValueError(f"Refusing to replace R{saved} with R{iteration} at {path}")
     temp = path.with_suffix(".tmp")
     with ZipFile(temp, "w") as archive:
         archive.writestr("settings.json", json.dumps(settings))
@@ -450,7 +455,12 @@ def run(args):
     device = torch.device(args.device)
     if device.type == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("Select a GPU runtime or pass --device cpu")
-    if min(args.games, args.steps, args.batch_size, args.window, args.iterations) < 1:
+    if args.evaluate_only:
+        if not (args.baseline and args.continue_from and args.match_round and args.evaluate):
+            raise ValueError("--evaluate-only requires --baseline, --continue-from and --match-round")
+        args.iterations = 0
+    if min(args.games, args.steps, args.batch_size, args.window) < 1 or (
+            not args.evaluate_only and args.iterations < 1):
         raise ValueError("Training counts must be positive")
     if args.checkpoint and (not args.baseline or args.throughput):
         raise ValueError("Rolling checkpoints require baseline training")
@@ -485,10 +495,17 @@ def run(args):
         print(f"student={distillation} vertices={game.n} boundary_features={boundary} komi={game.komi}", flush=True)
     parameters = sum(p.numel() for p in model.parameters())
     print(f"architecture={args.architecture} parameters={parameters:,}", flush=True)
-    optimizer = None if args.throughput else torch.optim.AdamW(model.parameters(), lr=3e-4, weight_decay=1e-4)
+    optimizer = None
+    if not (args.throughput or args.evaluate_only):
+        optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4, weight_decay=1e-4)
     offset, restored = 0, False
     if args.continue_from:
         offset, komi, restored = load_baseline(args.continue_from, model, optimizer)
+        if args.evaluate_only:
+            # The controller may have changed next_komi immediately after the last games.
+            with ZipFile(args.continue_from) as archive:
+                saved_metrics = archive.read("metrics.jsonl")
+                komi = json.loads(saved_metrics.splitlines()[-1])["komi"]
         game.set_komi(komi)
         if args.curriculum_rounds:
             torch.manual_seed(args.seed + offset)
@@ -544,6 +561,11 @@ def run(args):
         torch.save(model.state_dict(), directory / f"model_{offset}.pt")
     if args.match_from or (args.match_round and anchor_round < offset):
         (directory / f"model_{anchor_round}.pt").write_bytes(anchor_bytes)
+    if args.evaluate_only:
+        (directory / "metrics.jsonl").write_bytes(saved_metrics)
+        print(f"Evaluating R{end_round} vs R{anchor_round} at komi {game.komi}", flush=True)
+        evaluate_checkpoint(args, search, directory, horizon, end_round, anchor_round, boundary, distillation)
+        return
     replay = deque(maxlen=args.window)
     if device.type == "cuda":
         free, total = torch.cuda.mem_get_info(device)
@@ -735,49 +757,56 @@ def run(args):
             game.set_komi(start_komi)
         model.eval()
         del decide  # Release the full training graph before capturing evaluation graphs.
-        decide = decision_fn(search, args.games // 2, device.type == "cuda" and not args.eager)
-        results = []
-        for search_enabled in (False, True):
-            results.extend(arena(search, decide, args.games, horizon, search_enabled))
-        print(json.dumps(results), flush=True)
-        (directory / "arena.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
-        if args.baseline:
-            opponent = deepcopy(inference).eval()
-            anchor = TensorSearch(game, opponent, args.simulations, backend=args.search_backend, rescale_q=True,
-                                  root_candidates=args.root_candidates)
-            # Reuse the opponent graph and refresh weights (including RoPE buffers) in place.
-            anchor_decide = decision_fn(anchor, args.games // 2, device.type == "cuda" and not args.eager)
-            opponents = [("", anchor_round, directory / f"model_{anchor_round}.pt")]
-            if args.control_r20:
-                opponents.append(("_cold", 20, args.control_r20))
-                if args.distill_from:
-                    opponents.append(("_initial_cold", 20, args.control_r20))
-            for suffix, opponent_round, path in opponents:
-                candidate_round = end_round
-                if suffix == "_initial_cold":
-                    # Last match only. Learner and optimizer have already been saved.
-                    candidate_round = 0
-                    inference.load_state_dict(torch.load(directory / "model_0.pt", map_location="cpu",
-                                                         weights_only=True))
-                weights = torch.load(path, map_location="cpu", weights_only=True)
-                if suffix and boundary and "boundary_embedding" not in weights:
-                    # The original R20 had no explicit boundary input.
-                    weights["boundary_embedding"] = torch.zeros_like(opponent.boundary_embedding)
-                opponent.load_state_dict(weights)
-                matches = {}
-                for label in ("raw", "search"):
-                    report, actions = checkpoint_match(search, anchor, decide, anchor_decide, args.games,
-                                                       horizon, label == "search", seed=args.match_seed)
-                    if distillation:
-                        report.update(audit_match(game, actions),
-                                      opponent="cold_r20" if suffix else (
-                                          "fixed_anchor" if args.match_from or args.match_round else "segment_start"))
-                    report.update(anchor_round=opponent_round, candidate_round=candidate_round,
-                                  simulations=args.simulations if label == "search" else 0)
-                    matches[label] = report
-                    torch.save(actions, directory / f"match{suffix}_{label}.pt")
-                    print(f"{label} vs round {opponent_round}{suffix}: {report}", flush=True)
-                (directory / f"matches{suffix}.json").write_text(json.dumps(matches, indent=2), encoding="utf-8")
+        evaluate_checkpoint(args, search, directory, horizon, end_round, anchor_round, boundary, distillation)
+
+
+def evaluate_checkpoint(args, search, directory, horizon, end_round, anchor_round, boundary, distillation):
+    """Run the same arena and paired matches after training or from an intact checkpoint."""
+    game, inference = search.game, search.model
+    device = game.device
+    decide = decision_fn(search, args.games // 2, device.type == "cuda" and not args.eager)
+    results = []
+    for search_enabled in (False, True):
+        results.extend(arena(search, decide, args.games, horizon, search_enabled))
+    print(json.dumps(results), flush=True)
+    (directory / "arena.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+    if args.baseline:
+        opponent = deepcopy(inference).eval()
+        anchor = TensorSearch(game, opponent, args.simulations, backend=args.search_backend, rescale_q=True,
+                              root_candidates=args.root_candidates)
+        # Reuse the opponent graph and refresh weights (including RoPE buffers) in place.
+        anchor_decide = decision_fn(anchor, args.games // 2, device.type == "cuda" and not args.eager)
+        opponents = [("", anchor_round, directory / f"model_{anchor_round}.pt")]
+        if args.control_r20:
+            opponents.append(("_cold", 20, args.control_r20))
+            if args.distill_from:
+                opponents.append(("_initial_cold", 20, args.control_r20))
+        for suffix, opponent_round, path in opponents:
+            candidate_round = end_round
+            if suffix == "_initial_cold":
+                # Last match only. Learner and optimizer have already been saved.
+                candidate_round = 0
+                inference.load_state_dict(torch.load(directory / "model_0.pt", map_location="cpu",
+                                                     weights_only=True))
+            weights = torch.load(path, map_location="cpu", weights_only=True)
+            if suffix and boundary and "boundary_embedding" not in weights:
+                # The original R20 had no explicit boundary input.
+                weights["boundary_embedding"] = torch.zeros_like(opponent.boundary_embedding)
+            opponent.load_state_dict(weights)
+            matches = {}
+            for label in ("raw", "search"):
+                report, actions = checkpoint_match(search, anchor, decide, anchor_decide, args.games,
+                                                   horizon, label == "search", seed=args.match_seed)
+                if distillation:
+                    report.update(audit_match(game, actions),
+                                  opponent="cold_r20" if suffix else (
+                                      "fixed_anchor" if args.match_from or args.match_round else "segment_start"))
+                report.update(anchor_round=opponent_round, candidate_round=candidate_round,
+                              simulations=args.simulations if label == "search" else 0)
+                matches[label] = report
+                torch.save(actions, directory / f"match{suffix}_{label}.pt")
+                print(f"{label} vs round {opponent_round}{suffix}: {report}", flush=True)
+            (directory / f"matches{suffix}.json").write_text(json.dumps(matches, indent=2), encoding="utf-8")
 
 
 def side5_steps(games, batch_size):
@@ -821,6 +850,7 @@ def arguments(argv=None):
     parser.add_argument("--window", type=int, default=4)
     parser.add_argument("--seed", type=int, default=37)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--evaluate-only", action="store_true", help="Replay evaluation without training or saving progress")
     parser.add_argument("--evaluate", action="store_true", help="Paired raw and search games after training")
     parser.add_argument("--eager", action="store_true", help="Skip CUDA graph capture.")
     parser.add_argument("--fusion", choices=("off", "rope", "gate", "combined", "all"), default="off",

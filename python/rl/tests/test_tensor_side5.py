@@ -11,7 +11,7 @@ import torch
 
 from python.rl.tensor_game import TensorGame
 from python.rl.tensor_search import TensorSearch
-from python.rl.tensor_train import arguments, baseline_lr, opening_plan, run
+from python.rl.tensor_train import arguments, baseline_lr, opening_plan, run, save_progress
 from python.tools.export_tensor_replays import export
 
 
@@ -48,6 +48,46 @@ class SideFiveTests(unittest.TestCase):
         self.assertTrue((d.action < game.n).all())
         with self.assertRaises(ValueError):
             TensorSearch(game, model, 96, root_candidates=16)
+
+    def test_repeat_evaluation_uses_played_komi_and_preserves_checkpoint(self):
+        self.addCleanup(torch.set_num_threads, torch.get_num_threads())
+        torch.set_num_threads(1)
+        with tempfile.TemporaryDirectory() as temp, redirect_stdout(io.StringIO()):
+            root = Path(temp)
+            base, output, saved = root / "train", root / "evaluation", root / "latest.zip"
+            common = ["--baseline", "--side", "5", "--architecture", "honeycomb",
+                      "--device", "cpu", "--games", "4", "--horizon", "6", "--steps", "1",
+                      "--batch-size", "4", "--blocks", "1", "--channels", "8", "--simulations", "64",
+                      "--match-round", "1", "--curriculum-rounds", "3", "--komi", "4.5"]
+            run(arguments(common + ["--iterations", "2", "--output", str(base)]))
+            rows = list(map(json.loads, (base / "metrics.jsonl").read_text().splitlines()))
+            rows[-1]["next_komi"] = 3.5
+            with ZipFile(saved, "w") as z:
+                for name in ("settings.json", "model_1.pt", "model_2.pt"):
+                    z.write(base / name, name)
+                z.writestr("metrics.jsonl", "\n".join(map(json.dumps, rows)))
+            before = saved.read_bytes()
+            run(arguments(common + ["--evaluate-only", "--continue-from", str(saved),
+                                    "--output", str(output), "--checkpoint", str(saved)]))
+            self.assertEqual(saved.read_bytes(), before)
+            self.assertFalse((output / "optimizer_2.pt").exists())
+            self.assertFalse(list(output.glob("actions_*.pt")))
+            self.assertEqual(json.loads((output / "settings.json").read_text())["komi"], 4.5)
+            self.assertEqual(json.loads((output / "matches.json").read_text()),
+                             json.loads((base / "matches.json").read_text()))
+            self.assertEqual(len((output / "metrics.jsonl").read_text().splitlines()), 2)
+
+    def test_checkpoint_cannot_move_backwards(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            checkpoint = root / "latest.zip"
+            (root / "settings.json").write_text("{}")
+            with ZipFile(checkpoint, "w") as archive:
+                archive.writestr("settings.json", json.dumps({"iterations": 40}))
+            before = checkpoint.read_bytes()
+            with self.assertRaisesRegex(ValueError, "R40"):
+                save_progress(checkpoint, root, None, None, {"iteration": 10})
+            self.assertEqual(checkpoint.read_bytes(), before)
 
     def test_mixed_training_export_and_resume(self):
         self.addCleanup(torch.set_num_threads, torch.get_num_threads())

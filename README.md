@@ -10,8 +10,10 @@ pipeline** with CPU and single-GPU training, batched self-play and paired evalua
 ## Project Status
 
 The Qt app supports human play against the side-5 R120 Transformer and
-the side-3 R240 graph model. Install either or both opponents using the
-[desktop play guide](docs/r240-gui.md). R120 was distilled from R240 and
+the side-3 R240 graph model. See the [model pack and CPU quick start](docs/opponents.md)
+or open the [R120 vs human replay](records/r120_vs_human_white.jsonl) with **Load Replay**.
+The [desktop play guide](docs/r240-gui.md) also covers recovery from training archives.
+R120 was distilled from R240 and
 then trained on the full side-5 board.
 
 - [实验路线与证据索引](docs/experiment-log.md) covers the design decisions, benchmarks and results.

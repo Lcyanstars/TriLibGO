@@ -139,6 +139,12 @@ R115 比 R20 更能预测后期实战落子，但约第 80 手胜负 MSE 从 0.7
 
 Windows MinGW Release、Qt 6.11 实测 R120 执黑首手 D14、执白应手、悔棋和思考中切换至 R240，复测旧模型与双人模式。运行 `python -m unittest python.rl.tests.test_gui_player` 与 `ctest --test-dir build-r120 --output-on-failure`。这些检查验证接口与规则衔接，不估计人类胜率。保留人机对局的无手数上限设置，后续从保存的棋谱复核复杂局面。
 
+## R240、R120 推理包与一盘人机示例
+
+为让读者脱离训练压缩包复现桌面对手，用 [发布包脚本](../python/tools/package_opponents.py)将两份 FP32 状态字典、所需的推理与 Qt 源码、许可及[一盘人类执白的棋谱](../records/r120_vs_human_white.jsonl)打包。模型哈希与上节两份原始训练归档中的对应轮次一致。完整仓库中按[桌面对弈](r240-gui.md)恢复权重，运行 `python -m python.tools.package_opponents`，得到 `artifacts/tensor/releases/TriLibGo-R240-R120.zip`。构建时在临时目录解压并运行 `python -m python.tools.verify_opponents`。权重和成品压缩包不进入 Git。
+
+Windows CPU、PyTorch 2.11 FP32 下，R240（64 模拟）首手 C5，R120（128 模拟）首手 D14。[验证程序](../python/tools/verify_opponents.py)检查三份文件的哈希、首手合法性及全部 233 手的行棋方、动作和分差，不要求跨平台首手完全一致。唯一示例为 R120 执黑，白胜 62.5 目，双停结束。对局使用过悔棋，保留最终主线，仅用于复盘。发布准备与公开上传分开，后续更换权重需同步更新[模型说明](opponents.md)和验证值。
+
 ## 后续如何记录
 
 实验开始时写明要验证的判断、对照、数据来源、预算和实现入口。拿到结果后在同一条目补硬件、实跑参数、核心数字、失败项、局限和下一步。大结果包留在本地，仓库保留可复核的摘要和小型数据表。新入口同步更新 README。
